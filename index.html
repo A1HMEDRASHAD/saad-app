@@ -3,33 +3,29 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover">
-  <meta name="theme-color" content="#f7f2ee">
+  <meta name="theme-color" content="#f5f1ec">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="قارئ صفقات">
-  <title>دار صفقات كتابية | تطبيق القراءة السحابية</title>
+  <meta name="apple-mobile-web-app-title" content="ص">
+  <meta name="description" content="ص — منصة قراءة رقمية مستقلة وسحابية لملفاتك ومكتباتك المفضلة.">
+  <title>ص | مساحة القراءة</title>
 
-  <!-- الأيقونة وملف التثبيت (تُحدّث تلقائياً بالأيقونة المربعة من لوحة التحكم) -->
-  <link id="app-favicon" rel="icon" type="image/png" href="">
+  <!-- الأيقونة وملف التثبيت (يُحدّثان ديناميكياً من لوحة تحكم ص) -->
+  <link id="app-favicon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%231e293b'/%3E%3Cpath d='M48 33c0 7-6.5 11.5-15.5 11.5-5.6 0-9.6-1.8-11.9-4.7-1.4 4.2-4.6 7.7-10.1 7.7-2.6 0-4.7-.7-6.5-1.9l2.4-4.7c1.1.7 2.2 1.1 3.5 1.1 3.5 0 5.6-2.5 5.6-6.9V27h6v5.2c1.8 4.4 5.5 6.8 11 6.8 5.6 0 9.4-2.3 9.4-5.9 0-3.3-3-5.3-7.6-5.3-4.2 0-7.7 1.8-10.8 4.6l-3.4-4.4c4.1-3.8 9-5.8 14.8-5.8C42.5 22.2 48 26.5 48 33z' fill='%23f8fafc'/%3E%3C/svg%3E">
   <link id="app-apple-icon" rel="apple-touch-icon" href="">
   <link id="app-manifest-link" rel="manifest" href="./manifest.json">
 
-  <!-- الخطوط العربية (العصري + الواضح + الأدبي الروائي) + أيقونات جوجل -->
+  <!-- الخطوط العربية + أيقونات جوجل (خط الرقعة/المميز للشعار + خطوط القراءة) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Readex+Pro:wght@300;400;500;600;700&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Aref+Ruqaa:wght@700&family=Readex+Pro:wght@300;400;500;600;700&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet">
 
   <link rel="stylesheet" href="./style.css">
-
-  <!-- محركات قراءة الكتب الإلكترونية (EPUB + PDF) -->
-  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js" defer></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
 </head>
 <body>
 
-  <!-- الخلفية الزجاجية النهارية الحية (تتبع ألوان لوحة التحكم تلقائياً) -->
+  <!-- الخلفية الزجاجية الحية (تتجاوب مع ألوان وشفافية لوحة تحكم ص) -->
   <div class="ambient-canvas" aria-hidden="true">
     <span class="ambient-orb orb-1"></span>
     <span class="ambient-orb orb-2"></span>
@@ -40,339 +36,811 @@
   <!-- حاوية الإشعارات العائمة -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <!-- مدخلات خفية لاستيراد الكتب وملفات الصوت من جهاز القارئ -->
+  <!-- مدخلات خفية للملفات والصور والصوتيات -->
   <input type="file" id="input-import-book" accept=".epub,.pdf,application/epub+zip,application/pdf" multiple hidden>
   <input type="file" id="input-import-audio" accept="audio/*,.mp3,.m4a,.wav,.ogg" multiple hidden>
+  <input type="file" id="input-avatar-file" accept="image/*" hidden>
+  <input type="file" id="input-book-cover-file" accept="image/*" hidden>
 
-  <!-- شاشة التحميل الترحيبية -->
+  <!-- شاشة الإقلاع السريع -->
   <div id="app-loader" class="app-loader">
-    <div class="loader-card glass-panel glass-strong">
-      <div class="loader-ring"></div>
-      <strong id="loader-brand-name">دار صفقات كتابية</strong>
-      <span>جاري تهيئة مكتبتك السحابية...</span>
+    <div class="loader-mark">
+      <svg class="saad-svg-logo loader-saad-svg" viewBox="0 0 80 80" aria-hidden="true">
+        <path d="M62 41c0 9.5-8.8 15.8-21 15.8-7.4 0-12.7-2.4-15.8-6.2-1.8 5.6-6.2 10.4-13.5 10.4-3.5 0-6.4-1-8.8-2.6l3.2-6.3c1.5 1 3 1.5 4.8 1.5 4.7 0 7.5-3.4 7.5-9.2V33h8v7c2.4 5.9 7.3 9.2 14.7 9.2 7.5 0 12.6-3.1 12.6-8 0-4.4-4-7.1-10.2-7.1-5.6 0-10.3 2.4-14.5 6.2l-4.6-5.9C30 29.3 36.6 26.5 44.4 26.5 54.6 26.5 62 32.3 62 41z"/>
+      </svg>
+      <div class="loader-pulse-bar"><span></span></div>
     </div>
   </div>
 
   <!-- ================================================================== -->
-  <!-- 1. الهيكل الرئيسي للتطبيق (الرف، الاقتباسات، الحساب)               -->
+  <!-- بوابة قفل الجهاز ببصمة الهاتف (WebAuthn — مفعّلة فقط من الإعدادات)  -->
+  <!-- ================================================================== -->
+  <div id="lock-screen-overlay" class="full-overlay glass-strong hidden" aria-modal="true" role="dialog">
+    <div class="overlay-card glass-panel">
+      <div class="overlay-icon-ring">
+        <span class="ms-icon">fingerprint</span>
+      </div>
+      <h2>تطبيق «ص» مقفل</h2>
+      <p class="field-hint">استخدم بصمة هاتفك أو قفل الشاشة للدخول إلى مكتبتك.</p>
+      <button type="button" id="btn-unlock-biometric" class="btn btn-primary btn-block btn-lg">
+        <span class="ms-icon">lock_open</span>
+        <span>فتح عبر أمان الجهاز</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- ================================================================== -->
+  <!-- بوابة اختيار الملف الشخصي بأسلوب Netflix (اختيارية من الإعدادات)    -->
+  <!-- ================================================================== -->
+  <div id="profile-gate-overlay" class="full-overlay glass-strong hidden" aria-modal="true" role="dialog">
+    <div class="profile-gate-wrap">
+      <h2 class="gate-title">من يقرأ الآن؟</h2>
+      <div id="profile-gate-grid" class="profile-gate-grid"></div>
+      <div class="gate-footer">
+        <button type="button" id="btn-gate-manage-profiles" class="btn btn-ghost btn-sm">
+          <span class="ms-icon">manage_accounts</span>
+          <span>إدارة الملفات</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================== -->
+  <!-- بوابة الموافقة الإلزامية على شروط الاستخدام عند أول دخول            -->
+  <!-- ================================================================== -->
+  <div id="terms-gate-overlay" class="full-overlay glass-strong hidden" aria-modal="true" role="dialog">
+    <div class="overlay-card glass-panel terms-card">
+      <div class="terms-brand-mark">
+        <span class="saad-glyph-badge">ص</span>
+      </div>
+      <h2>أهلاً بك في مساحة «ص»</h2>
+      <p class="terms-lead">
+        تطبيق «ص» منصة قراءة مستقلة تجمع ملفاتك الشخصية وإصدارات دور النشر والمكتبات الرقمية في مكان واحد هادئ.
+      </p>
+      <div class="terms-bullets glass-inset">
+        <p>• نلتزم بحفظ حقك في الوصول إلى كتبك طوال مدة اشتراكك النشط لدى مزوّدي المحتوى.</p>
+        <p>• يرجى الاشتراك فقط عبر دور النشر والمنصات الموثوقة والمعتمدة.</p>
+        <p>• يمكنك الاطلاع على التفاصيل الكاملة قبل البدء أو المتابعة مباشرة.</p>
+      </div>
+      <div class="terms-doc-links">
+        <button type="button" class="link-btn" data-open-legal="terms">قراءة شروط الاستخدام</button>
+        <span>·</span>
+        <button type="button" class="link-btn" data-open-legal="privacy">قراءة سياسة الخصوصية</button>
+      </div>
+      <button type="button" id="btn-accept-terms" class="btn btn-primary btn-block btn-lg">
+        <span>أوافق وأبدأ القراءة</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- ================================================================== -->
+  <!-- 1. الهيكل الرئيسي للتطبيق (شريط علوي فائق النظافة + العوالم)        -->
   <!-- ================================================================== -->
   <div id="app-shell" class="app-shell hidden">
 
-    <!-- الشريط العلوي الزجاجي الثابت -->
-    <div id="topbar-sticky-wrap" class="topbar-sticky-wrap">
-      <header class="topbar glass-panel glass-strong">
-        <div class="topbar-inner">
-          <button type="button" class="brand-btn" data-nav-view="shelf" aria-label="العودة لمكتبتي">
-            <img id="app-logo-img" class="brand-logo-img hidden" alt="شعار الدار">
-            <div id="app-brand-text" class="brand-text-wrap">
-              <strong id="topbar-store-name">دار صفقات كتابية</strong>
-              <span class="brand-sub">تطبيق القراءة</span>
-            </div>
-          </button>
+    <!-- شريط علوي شفاف يكاد لا يُرى: الشعار المفرغ في الزاوية + البحث فقط -->
+    <header id="minimal-topbar" class="minimal-topbar">
+      <button type="button" id="btn-brand-home" class="saad-brand-corner" aria-label="الرئيسية">
+        <img id="app-custom-logo" class="saad-custom-logo hidden" alt="ص">
+        <span id="app-default-logo" class="saad-calligraphy-mark" aria-hidden="true">ص</span>
+      </button>
 
-          <div class="topbar-actions">
-            <!-- مؤشر حالة الاتصال / الخزنة بدون إنترنت -->
-            <span id="offline-indicator" class="status-pill hidden" title="وضع بدون إنترنت">
-              <span class="ms-icon">cloud_off</span>
-              <span class="hide-xs">بدون إنترنت</span>
-            </span>
+      <div class="topbar-minimal-right">
+        <!-- شارة وضع الأوفلاين اليدوي (للسهولة الفورية في العودة للأونلاين) -->
+        <button type="button" id="btn-topbar-offline-toggle" class="offline-return-pill hidden" title="العودة إلى الوضع المتصل">
+          <span class="ms-icon">cloud_off</span>
+          <span>أوفلاين</span>
+        </button>
 
-            <!-- شارة الصوت النشط (تظهر فقط عند تشغيل أصوات الطبيعة أو ملف صوتي) -->
-            <button type="button" id="btn-topbar-audio-active" class="icon-btn audio-pulse-btn hidden" title="استوديو الصوتيات يعمل الآن" aria-label="استوديو الصوتيات">
-              <span class="ms-icon">graphic_eq</span>
-            </button>
+        <!-- شارة الصوت النشط (تظهر فقط عند تشغيل صوتيات الخلفية) -->
+        <button type="button" id="btn-topbar-audio-active" class="minimal-icon-btn audio-pulse-btn hidden" title="استوديو الصوتيات" aria-label="الصوتيات">
+          <span class="ms-icon">graphic_eq</span>
+        </button>
 
-            <!-- زر البحث المباشر -->
-            <button type="button" id="btn-toggle-search" class="icon-btn" title="البحث في الكتب" aria-label="البحث" aria-expanded="false">
-              <span class="ms-icon">search</span>
-            </button>
+        <!-- شارة الإشعارات للإصدارات الجديدة (تختفي في وضع الأوفلاين) -->
+        <button type="button" id="btn-topbar-notifs" class="minimal-icon-btn online-only hidden" title="تنبيهات الإصدارات الجديدة" aria-label="التنبيهات">
+          <span class="ms-icon">notifications</span>
+          <span id="notifs-dot" class="notif-dot hidden"></span>
+        </button>
 
-            <!-- زر استيراد ملف من الجهاز بلمسة واحدة -->
-            <button type="button" id="btn-topbar-import" class="icon-btn" title="إضافة كتاب EPUB أو PDF من جهازك" aria-label="استيراد كتاب">
-              <span class="ms-icon">upload_file</span>
-            </button>
-
-            <!-- زر تثبيت التطبيق (يظهر تلقائياً عندما يدعمه المتصفح) -->
-            <button type="button" id="btn-install-pwa-top" class="btn btn-soft btn-xs hidden">
-              <span class="ms-icon">install_mobile</span>
-              <span class="hide-xs">تثبيت</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <!-- درج البحث المنسدل مباشرة أسفل الشريط العلوي -->
-      <div id="inline-search-drawer" class="inline-search-drawer glass-panel glass-strong hidden">
-        <div class="inline-search-bar">
-          <span class="ms-icon" style="color:var(--brand);">search</span>
-          <input type="search" id="inline-search-input" class="inline-search-input" placeholder="ابحث في كتب الدار أو ملفات جهازك أو اقتباساتك...">
-          <button type="button" id="inline-search-clear" class="icon-btn icon-btn-sm hidden" aria-label="مسح">
-            <span class="ms-icon">close</span>
-          </button>
-          <button type="button" id="inline-search-close" class="btn btn-ghost btn-xs">إغلاق</button>
-        </div>
-        <div id="inline-search-results" class="inline-search-results hidden"></div>
+        <!-- أيقونة البحث الذكي -->
+        <button type="button" id="btn-open-smart-search" class="minimal-icon-btn" title="البحث الذكي" aria-label="البحث الذكي">
+          <span class="ms-icon">search</span>
+        </button>
       </div>
-    </div>
+    </header>
 
+    <!-- المحتوى الرئيسي -->
     <main id="app-main" class="app-main">
 
       <!-- ============================================================= -->
-      <!-- العرض 1: الرف الشامل (كتب الدار + ملفات الجهاز)               -->
+      <!-- العالم 1: مكتبتي (ملاذك الشخصي — لا يدخلها كتاب إلا باختيارك)  -->
       <!-- ============================================================= -->
-      <section id="view-shelf" class="view-section active">
+      <section id="view-library" class="view-section active">
 
-        <!-- بطاقة استكمال القراءة (تظهر فور بدء قراءة أول كتاب) -->
-        <div id="continue-reading-card" class="continue-card glass-panel hidden">
-          <div class="continue-aura" id="continue-aura"></div>
-          <div class="continue-content">
-            <div class="continue-cover-box" id="continue-cover-box"></div>
-            <div class="continue-meta">
-              <span class="pill-tag pill-accent">استكمال رحلة القراءة</span>
-              <h2 id="continue-title" class="continue-title safe-text">عنوان الكتاب</h2>
-              <p id="continue-author" class="continue-author safe-text"></p>
-              <div class="continue-progress-wrap">
-                <div class="progress-track">
-                  <span id="continue-progress-fill" class="progress-fill" style="width:0%"></span>
-                </div>
-                <span id="continue-progress-label" class="continue-progress-text">قطعت 0% من الرحلة</span>
-              </div>
-              <div class="inline-actions" style="margin-top:6px;">
-                <button type="button" id="btn-resume-book" class="btn btn-primary btn-sm">
-                  <span class="ms-icon">auto_stories</span>
-                  <span>متابعة القراءة</span>
-                </button>
-                <button type="button" id="btn-continue-info" class="btn btn-soft btn-sm">التفاصيل</button>
-              </div>
+        <!-- تنبيه مزامنة اللحظة بين الأجهزة (Handoff) -->
+        <div id="handoff-banner" class="handoff-banner glass-panel hidden">
+          <span class="ms-icon">devices</span>
+          <div class="handoff-copy">
+            <strong id="handoff-title" class="safe-text">أكمل من حيث توقفت</strong>
+            <span id="handoff-sub" class="safe-text"></span>
+          </div>
+          <button type="button" id="btn-handoff-resume" class="btn btn-primary btn-xs">متابعة</button>
+          <button type="button" id="btn-handoff-dismiss" class="minimal-icon-btn icon-xs" aria-label="إغلاق">
+            <span class="ms-icon">close</span>
+          </button>
+        </div>
+
+        <!-- سكة «أكمل رحلتك» الأفقية (قابلة للسحب يميناً ويساراً بعدد قابل للتخصيص) -->
+        <div id="continue-rail-section" class="rail-section hidden">
+          <div class="rail-head">
+            <h2 class="rail-title">أكمل رحلتك</h2>
+            <button type="button" id="btn-rail-count-hint" class="rail-subtle-action" title="تخصيص العدد من الإعدادات">
+              <span class="ms-icon">tune</span>
+            </button>
+          </div>
+          <div id="continue-rail-track" class="continue-rail-track"></div>
+        </div>
+
+        <!-- شريط أدوات مكتبتي النظيف (فلاتر حالات القراءة + استيراد + رفوف مخصصة + عرض) -->
+        <div class="library-toolbar">
+          <div id="library-status-pills" class="pills-scroll" role="tablist">
+            <button type="button" class="pill-chip active" data-lib-filter="all">
+              <span>الكل</span>
+              <span class="chip-num" id="cnt-lib-all">0</span>
+            </button>
+            <button type="button" class="pill-chip" data-lib-filter="reading">
+              <span>أقرأها حالياً</span>
+              <span class="chip-num" id="cnt-lib-reading">0</span>
+            </button>
+            <button type="button" class="pill-chip" data-lib-filter="want">
+              <span>سأقرأها</span>
+              <span class="chip-num" id="cnt-lib-want">0</span>
+            </button>
+            <button type="button" class="pill-chip" data-lib-filter="finished">
+              <span>تمت القراءة</span>
+              <span class="chip-num" id="cnt-lib-finished">0</span>
+            </button>
+            <button type="button" class="pill-chip" data-lib-filter="local">
+              <span>ملفات جهازي</span>
+              <span class="chip-num" id="cnt-lib-local">0</span>
+            </button>
+            <button type="button" class="pill-chip" data-lib-filter="offline">
+              <span>بدون إنترنت</span>
+              <span class="chip-num" id="cnt-lib-offline">0</span>
+            </button>
+          </div>
+
+          <div class="toolbar-icon-group">
+            <button type="button" id="btn-lib-import" class="icon-btn" title="إضافة كتاب من جهازك (EPUB / PDF)" aria-label="إضافة كتاب من جهازك">
+              <span class="ms-icon">add</span>
+            </button>
+            <button type="button" id="btn-manage-custom-shelves" class="icon-btn" title="الرفوف والمجموعات المخصصة" aria-label="الرفوف المخصصة">
+              <span class="ms-icon">create_new_folder</span>
+            </button>
+            <div class="display-switch" role="group" aria-label="نمط العرض">
+              <button type="button" class="display-btn active" data-display-mode="shelf" title="عرض الرفوف">
+                <span class="ms-icon">shelves</span>
+              </button>
+              <button type="button" class="display-btn" data-display-mode="grid" title="عرض الشبكة">
+                <span class="ms-icon">grid_view</span>
+              </button>
             </div>
           </div>
         </div>
 
-        <!-- شريط ترحيبي ذكي عند أول زيارة أو لغير المسجلين -->
-        <div id="welcome-strip" class="welcome-strip glass-panel">
-          <div class="welcome-copy">
-            <h2 id="welcome-title">مكتبتك الخاصة بين يديك</h2>
-            <p id="welcome-sub">اقرأ إصدارات الدار السحابية أو أضف ملفات EPUB و PDF من جهازك بتجربة قراءة هادئة وفخمة.</p>
+        <!-- شريط الرفوف والمجموعات المخصصة التي أنشأها القارئ -->
+        <div id="custom-shelves-bar" class="pills-scroll custom-shelves-bar hidden"></div>
+
+        <!-- حاوية كتب «مكتبتي» -->
+        <div id="library-books-container" class="books-collection mode-shelf"></div>
+      </section>
+
+      <!-- ============================================================= -->
+      <!-- العالم 2: استكشاف (دور النشر والمكتبات + الخوارزمية الذكية)    -->
+      <!-- ============================================================= -->
+      <section id="view-discover" class="view-section online-only">
+
+        <!-- شريط الشعارات الدائرية للمكتبات ودور النشر -->
+        <div class="rail-section">
+          <div class="rail-head">
+            <h2 class="rail-title">المكتبات ودور النشر</h2>
           </div>
-          <div class="inline-actions">
-            <button type="button" id="btn-welcome-login" class="btn btn-primary btn-sm">
-              <span class="ms-icon">login</span>
-              <span>تسجيل الدخول بحساب Google</span>
-            </button>
-            <button type="button" id="btn-welcome-import" class="btn btn-soft btn-sm">
-              <span class="ms-icon">add_circle</span>
-              <span>افتح كتاباً من جهازك</span>
-            </button>
-          </div>
+          <div id="discover-providers-strip" class="providers-circle-strip"></div>
         </div>
 
-        <!-- شريط الفلاتر وتبديل الرفوف / الشبكة -->
-        <div class="shelf-controls">
-          <div id="shelf-filter-pills" class="filter-pills-scroll" role="tablist">
-            <button type="button" class="filter-chip active" data-shelf-filter="all">
-              <span>الكل</span>
-              <span class="chip-count" id="cnt-filter-all">0</span>
-            </button>
-            <button type="button" class="filter-chip" data-shelf-filter="dar">
-              <span>مكتبة الدار</span>
-              <span class="chip-count" id="cnt-filter-dar">0</span>
-            </button>
-            <button type="button" class="filter-chip" data-shelf-filter="local" id="pill-filter-local">
-              <span>ملفات جهازي</span>
-              <span class="chip-count" id="cnt-filter-local">0</span>
-            </button>
-            <button type="button" class="filter-chip" data-shelf-filter="offline">
-              <span>بدون إنترنت</span>
-              <span class="chip-count" id="cnt-filter-offline">0</span>
-            </button>
-            <button type="button" class="filter-chip" data-shelf-filter="free">
-              <span>مجانية</span>
-              <span class="chip-count" id="cnt-filter-free">0</span>
-            </button>
+        <!-- شريط الخوارزمية الذكية: مختارة لذائقتك -->
+        <div id="discover-foryou-section" class="rail-section hidden">
+          <div class="rail-head">
+            <h2 class="rail-title">مختارة لذائقتك</h2>
           </div>
-
-          <div class="display-switch" role="group" aria-label="نمط عرض الكتب">
-            <button type="button" class="display-btn active" data-display-mode="shelf" title="نظام الرفوف الفاخر">
-              <span class="ms-icon">shelves</span>
-            </button>
-            <button type="button" class="display-btn" data-display-mode="grid" title="عرض الشبكة">
-              <span class="ms-icon">grid_view</span>
-            </button>
-          </div>
+          <div id="discover-foryou-track" class="books-horizontal-track"></div>
         </div>
 
-        <!-- حاوية الكتب (رفوف خشبية زجاجية فاخرة أو شبكة) -->
-        <div id="shelf-books-container" class="books-collection mode-shelf"></div>
+        <!-- شريط الجمهور والتفاعل: الأعلى تقييماً والأكثر تفاعلاً -->
+        <div id="discover-top-section" class="rail-section hidden">
+          <div class="rail-head">
+            <h2 class="rail-title">الأعلى تقييماً وتفاعلاً</h2>
+          </div>
+          <div id="discover-top-track" class="books-horizontal-track"></div>
+        </div>
 
-        <!-- بطاقة استيراد سريعة في أسفل الرف -->
-        <div id="local-import-banner" class="import-banner glass-panel">
-          <div class="import-banner-icon">
-            <span class="ms-icon">library_add</span>
+        <!-- تصفح الإصدارات حسب الفلاتر -->
+        <div class="rail-section">
+          <div class="rail-head">
+            <h2 class="rail-title">جميع الإصدارات</h2>
+            <div class="pills-scroll compact-pills">
+              <button type="button" class="pill-chip active" data-disc-filter="all">الكل</button>
+              <button type="button" class="pill-chip" data-disc-filter="saad">كتب ص</button>
+              <button type="button" class="pill-chip" data-disc-filter="free">مجانية</button>
+              <button type="button" class="pill-chip" data-disc-filter="accessible">متاحة لاشتراكي</button>
+            </div>
           </div>
-          <div class="import-banner-copy">
-            <strong>أضف كتبك الشخصية (EPUB / PDF)</strong>
-            <span>تُحفظ محلياً في خزنة تطبيقك على جهازك مع التظليل والاقتباسات والعمل بدون إنترنت.</span>
-          </div>
-          <button type="button" id="btn-banner-import" class="btn btn-soft btn-sm">اختيار ملفات</button>
+          <div id="discover-books-grid" class="books-collection mode-grid"></div>
         </div>
       </section>
 
       <!-- ============================================================= -->
-      <!-- العرض 2: جدار الاقتباسات والإشارات المرجعية (My Quote Wall)    -->
+      <!-- صفحة مكتبة / دار نشر مستقلة (عند الضغط على أيقونتها الدائرية)  -->
       <!-- ============================================================= -->
-      <section id="view-quotes" class="view-section">
-        <div class="section-header-bar">
-          <div>
-            <h2 class="section-title">ذاكرة القراءة والاقتباسات</h2>
-            <p class="section-sub">كل جملة ظللتها أو إشارة حفظتها من كتب الدار وملفاتك الشخصية في مكان واحد.</p>
+      <section id="view-provider" class="view-section online-only">
+        <div class="subview-top-bar">
+          <button type="button" class="icon-btn" data-back-nav aria-label="رجوع">
+            <span class="ms-icon">arrow_forward</span>
+          </button>
+          <span id="provider-crumb" class="subview-crumb">مكتبة رقمية</span>
+        </div>
+
+        <div id="provider-hero-card" class="provider-hero glass-panel">
+          <div class="provider-hero-avatar-wrap">
+            <img id="provider-hero-logo" class="provider-hero-logo hidden" alt="">
+            <span id="provider-hero-fallback" class="provider-hero-fallback">ص</span>
+          </div>
+          <div class="provider-hero-info">
+            <div class="provider-title-row">
+              <h2 id="provider-hero-name" class="safe-text">اسم المكتبة</h2>
+              <span id="provider-saad-badge" class="pill-tag pill-accent hidden">كتب ص</span>
+            </div>
+            <p id="provider-hero-bio" class="provider-hero-bio safe-text"></p>
+            <div class="provider-stats-line">
+              <span id="provider-books-count">0 كتاب</span>
+              <span>·</span>
+              <span id="provider-followers-count">0 متابع</span>
+            </div>
+          </div>
+          <div class="provider-hero-actions">
+            <button type="button" id="btn-provider-follow" class="btn btn-primary btn-sm">
+              <span class="ms-icon">notifications_active</span>
+              <span>متابعة</span>
+            </button>
+            <a id="btn-provider-visit-site" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-soft btn-sm hidden">
+              <span class="ms-icon">open_in_new</span>
+              <span>زيارة الموقع</span>
+            </a>
           </div>
         </div>
 
+        <!-- تنبيه فك الارتباط العادل أو التوقف التقني المحترم (يظهر تلقائياً عند الحاجة) -->
+        <div id="provider-status-notice" class="status-notice-banner glass-panel hidden">
+          <span class="ms-icon">info</span>
+          <p id="provider-status-notice-text" class="safe-text"></p>
+        </div>
+
+        <div id="provider-books-grid" class="books-collection mode-grid"></div>
+      </section>
+
+      <!-- ============================================================= -->
+      <!-- العالم 3: قسم المناهج الدراسية المعزول (منهجي الدراسي الواحد)  -->
+      <!-- ============================================================= -->
+      <section id="view-curricula" class="view-section online-only">
+        <div class="curricula-header glass-panel">
+          <div class="curricula-head-icon">
+            <span class="ms-icon">school</span>
+          </div>
+          <div class="curricula-head-copy">
+            <h2>منهجي الدراسي</h2>
+            <p class="field-hint">قسم مستقل للمناهج الدراسية. يمكنك اعتماد منهج دراسي واحد لمتابعته وحفظ كتبه، مع إمكانية الاطلاع على بقية المناهج.</p>
+          </div>
+        </div>
+
+        <!-- المنهج المعتمد حالياً للطالب -->
+        <div id="my-curriculum-section" class="rail-section hidden">
+          <div class="my-curr-bar glass-panel">
+            <div class="my-curr-meta">
+              <div class="my-curr-logo-wrap" id="my-curr-logo"></div>
+              <div>
+                <span class="pill-tag pill-ok">منهجي المعتمد</span>
+                <h3 id="my-curr-name" class="safe-text"></h3>
+                <span id="my-curr-country" class="field-hint"></span>
+              </div>
+            </div>
+            <button type="button" id="btn-change-curriculum" class="btn btn-ghost btn-xs">
+              <span class="ms-icon">swap_horiz</span>
+              <span>تغيير المنهج</span>
+            </button>
+          </div>
+          <div id="my-curriculum-books" class="books-collection mode-grid"></div>
+        </div>
+
+        <!-- استعراض واختيار المناهج المتاحة -->
+        <div id="browse-curricula-section" class="rail-section">
+          <div class="rail-head">
+            <h3 class="rail-title" id="browse-curricula-title">اختر منهجك الدراسي</h3>
+          </div>
+          <div class="curricula-search-box glass-panel">
+            <span class="ms-icon">search</span>
+            <input type="search" id="curricula-search-input" placeholder="ابحث باسم الدولة أو المرحلة الدراسية...">
+          </div>
+          <div id="curricula-list-grid" class="curricula-grid"></div>
+        </div>
+
+        <!-- معاينة منهج آخر (للاطلاع فقط دون إضافة) -->
+        <div id="preview-curriculum-section" class="rail-section hidden">
+          <div class="subview-top-bar">
+            <button type="button" id="btn-close-curr-preview" class="icon-btn" aria-label="رجوع">
+              <span class="ms-icon">arrow_forward</span>
+            </button>
+            <span id="preview-curr-title" class="subview-crumb">معاينة منهج</span>
+            <button type="button" id="btn-adopt-preview-curr" class="btn btn-primary btn-xs">اعتماد كمنهجي الدراسي</button>
+          </div>
+          <div id="preview-curriculum-books" class="books-collection mode-grid"></div>
+        </div>
+      </section>
+
+      <!-- ============================================================= -->
+      <!-- صفحة الكتاب المستقلة الكاملة (بدلاً من النوافذ المنبثقة)       -->
+      <!-- ============================================================= -->
+      <section id="view-book" class="view-section">
+        <div class="subview-top-bar">
+          <button type="button" class="icon-btn" data-back-nav aria-label="رجوع">
+            <span class="ms-icon">arrow_forward</span>
+          </button>
+          <span id="book-page-crumb" class="subview-crumb safe-text">تفاصيل الكتاب</span>
+          <div class="subview-top-actions">
+            <button type="button" id="btn-book-edit-local" class="icon-btn hidden" title="تعديل بيانات الملف" aria-label="تعديل">
+              <span class="ms-icon">edit</span>
+            </button>
+            <button type="button" id="btn-book-delete-local" class="icon-btn hidden" title="حذف من جهازي" aria-label="حذف">
+              <span class="ms-icon">delete</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- بطاقة تعريف الكتاب الرئيسية -->
+        <div class="book-page-hero glass-panel">
+          <div id="bp-cover-box" class="bp-cover-box"></div>
+          <div class="bp-meta">
+            <div id="bp-source-row" class="bp-source-row"></div>
+            <h1 id="bp-title" class="bp-title safe-text">عنوان الكتاب</h1>
+            <p id="bp-author" class="bp-author safe-text"></p>
+            <div id="bp-tags" class="inline-actions"></div>
+
+            <!-- شريط الإنجاز في الكتاب -->
+            <div id="bp-progress-wrap" class="bp-progress-wrap hidden">
+              <div class="progress-track">
+                <span id="bp-progress-fill" class="progress-fill" style="width:0%"></span>
+              </div>
+              <span id="bp-progress-text" class="field-hint"></span>
+            </div>
+
+            <!-- أزرار القراءة والإضافة للمكتبة وحالة القراءة والحفظ أوفلاين -->
+            <div id="bp-primary-actions" class="bp-actions"></div>
+
+            <!-- شريط اختيار حالة القراءة داخل «مكتبتي» (أقرأها / سأقرأها / تمت القراءة / رف) -->
+            <div id="bp-status-selector" class="bp-status-selector hidden">
+              <button type="button" class="status-opt-btn" data-set-read-status="reading">
+                <span class="ms-icon">auto_stories</span>
+                <span>أقرأها</span>
+              </button>
+              <button type="button" class="status-opt-btn" data-set-read-status="want">
+                <span class="ms-icon">bookmark_add</span>
+                <span>سأقرأها</span>
+              </button>
+              <button type="button" class="status-opt-btn" data-set-read-status="finished">
+                <span class="ms-icon">task_alt</span>
+                <span>تمت القراءة</span>
+              </button>
+              <button type="button" class="status-opt-btn" id="btn-bp-assign-shelf">
+                <span class="ms-icon">folder</span>
+                <span>رف مخصص</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- تنبيه الوصول / فك الارتباط العادل في صفحة الكتاب -->
+        <div id="bp-access-banner" class="status-notice-banner glass-panel hidden">
+          <span class="ms-icon">lock</span>
+          <div class="safe-text">
+            <strong id="bp-access-title"></strong>
+            <p id="bp-access-desc"></p>
+          </div>
+          <a id="bp-access-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-soft btn-sm hidden">زيارة الموقع</a>
+        </div>
+
+        <!-- نبذة الكتاب -->
+        <div id="bp-summary-card" class="glass-panel content-card">
+          <h3>عن هذا الكتاب</h3>
+          <p id="bp-summary" class="bp-summary safe-text"></p>
+        </div>
+
+        <!-- ========================================================= -->
+        <!-- أ) قسم التقييمات بنموذج Google Play + التعليقات المتشعبة   -->
+        <!--    (للكتب الأدبية والعامة فقط — مخفي لكتب المناهج)        -->
+        <!-- ========================================================= -->
+        <div id="bp-community-section" class="bp-community-section online-only hidden">
+
+          <!-- بطاقة التقييمات على طريقة Google Play -->
+          <div class="glass-panel content-card">
+            <div class="card-head-row">
+              <h3>التقييمات والمراجعات</h3>
+              <span id="bp-reviews-total-label" class="field-hint">0 تقييم</span>
+            </div>
+
+            <div class="gplay-rating-overview">
+              <div class="gplay-score-col">
+                <strong id="bp-avg-score">0.0</strong>
+                <div id="bp-avg-stars" class="stars-display">★★★★★</div>
+                <span id="bp-rating-count-sub" class="field-hint">0</span>
+              </div>
+              <div id="bp-rating-bars" class="gplay-bars-col"></div>
+            </div>
+
+            <!-- تقييم سريع بلمسة واحدة -->
+            <div class="quick-rate-box glass-inset">
+              <div class="quick-rate-head">
+                <strong id="quick-rate-prompt">قيّم هذا الكتاب بلمسة واحدة</strong>
+                <span class="field-hint">رأيك يساعد القراء والخوارزمية الذكية</span>
+              </div>
+              <div id="bp-star-picker" class="star-picker" role="radiogroup" aria-label="اختر التقييم">
+                <button type="button" class="star-btn" data-star="1" aria-label="نجمة واحدة">★</button>
+                <button type="button" class="star-btn" data-star="2" aria-label="نجمتان">★</button>
+                <button type="button" class="star-btn" data-star="3" aria-label="3 نجوم">★</button>
+                <button type="button" class="star-btn" data-star="4" aria-label="4 نجوم">★</button>
+                <button type="button" class="star-btn" data-star="5" aria-label="5 نجوم">★</button>
+              </div>
+              <form id="form-book-review" class="quick-review-form hidden">
+                <textarea id="bp-review-input" class="input textarea" rows="2" placeholder="شارك القراء انطباعك بإيجاز (اختياري)..."></textarea>
+                <div class="inline-actions" style="justify-content:flex-end;">
+                  <button type="submit" class="btn btn-primary btn-sm">حفظ التقييم</button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- شجرة التعليقات والردود والإعجابات -->
+          <div class="glass-panel content-card">
+            <div class="card-head-row">
+              <h3>نقاش القراء</h3>
+              <select id="comments-sort-select" class="input input-compact" aria-label="ترتيب التعليقات">
+                <option value="helpful">الأكثر تفاعلاً</option>
+                <option value="newest">الأحدث</option>
+              </select>
+            </div>
+
+            <form id="form-new-comment" class="comment-compose">
+              <textarea id="new-comment-input" class="input textarea" rows="2" placeholder="أضف تعليقاً أو سؤالاً حول الكتاب..." required></textarea>
+              <div class="inline-actions" style="justify-content:flex-end;">
+                <button type="submit" class="btn btn-primary btn-sm">
+                  <span class="ms-icon">send</span>
+                  <span>نشر التعليق</span>
+                </button>
+              </div>
+            </form>
+
+            <div id="bp-comments-tree" class="comments-tree"></div>
+          </div>
+        </div>
+
+        <!-- ========================================================= -->
+        <!-- ب) قسم التقييم التربوي المخصص لكتب المناهج الدراسية       -->
+        <!--    (يعرض الاسم الشخصي واسم المدرسة بوضوح)                 -->
+        <!-- ========================================================= -->
+        <div id="bp-edu-section" class="bp-edu-section online-only hidden">
+          <div class="glass-panel content-card">
+            <div class="card-head-row">
+              <div>
+                <h3>التقييم التربوي للمنهج</h3>
+                <p class="field-hint">تقييم منظم يساعد على تطوير جودة المناهج التعليمية.</p>
+              </div>
+              <span id="edu-eval-count" class="pill-tag pill-info">0 تقييم</span>
+            </div>
+
+            <div id="edu-identity-notice" class="edu-identity-notice glass-inset">
+              <span class="ms-icon">verified_user</span>
+              <div class="safe-text">
+                <strong>الظهور بالاسم الحقيقي واسم المدرسة</strong>
+                <p id="edu-identity-summary">ننصح بإضافة اسمك الحقيقي واسم مدرستك من «حسابي» ليظهر تقييمك بشكل موثوق.</p>
+              </div>
+              <button type="button" id="btn-edu-goto-profile" class="btn btn-soft btn-xs">تحديث بياناتي</button>
+            </div>
+
+            <form id="form-edu-eval" class="edu-eval-form">
+              <div class="edu-criteria-grid">
+                <div class="field">
+                  <label for="edu-clarity">وضوح الشرح والأمثلة (<strong id="val-edu-clarity">5</strong>/5)</label>
+                  <input type="range" id="edu-clarity" class="range-input" min="1" max="5" value="5">
+                </div>
+                <div class="field">
+                  <label for="edu-exercises">جودة التمارين والتدريبات (<strong id="val-edu-exercises">5</strong>/5)</label>
+                  <input type="range" id="edu-exercises" class="range-input" min="1" max="5" value="5">
+                </div>
+                <div class="field">
+                  <label for="edu-level">ملاءمة المنهج للمرحلة (<strong id="val-edu-level">5</strong>/5)</label>
+                  <input type="range" id="edu-level" class="range-input" min="1" max="5" value="5">
+                </div>
+              </div>
+              <div class="field">
+                <label for="edu-note-input">ملاحظات ومقترحات للتحسين</label>
+                <textarea id="edu-note-input" class="input textarea" rows="2" placeholder="اكتب ملاحظتك التربوية بوضوح واحترام..."></textarea>
+              </div>
+              <div class="inline-actions" style="justify-content:flex-end;">
+                <button type="submit" class="btn btn-primary btn-sm">إرسال التقييم التربوي</button>
+              </div>
+            </form>
+
+            <div id="edu-evals-list" class="comments-tree" style="margin-top:16px;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================= -->
+      <!-- العالم 4: ذاكرة القراءة (التظليلات والملاحظات والإشارات)       -->
+      <!-- ============================================================= -->
+      <section id="view-quotes" class="view-section">
         <div class="segmented-bar glass-panel" id="quotes-tabs">
           <button type="button" class="seg-btn active" data-quotes-tab="highlights">
             <span class="ms-icon">format_quote</span>
-            <span>اقتباساتي وتظليلاتي</span>
+            <span>التظليلات</span>
             <span class="mini-badge" id="badge-quotes-count">0</span>
           </button>
           <button type="button" class="seg-btn" data-quotes-tab="bookmarks">
             <span class="ms-icon">bookmark</span>
-            <span>الإشارات المرجعية</span>
+            <span>الإشارات</span>
             <span class="mini-badge" id="badge-bookmarks-count">0</span>
           </button>
         </div>
 
-        <div id="quotes-book-filter-wrap" class="filter-pills-scroll" style="margin-bottom:14px;"></div>
+        <div id="quotes-book-filter-wrap" class="pills-scroll" style="margin-bottom:14px;"></div>
 
         <div id="quotes-panel-highlights" class="subpanel active">
           <div id="quotes-wall-list" class="quotes-grid"></div>
         </div>
-
         <div id="quotes-panel-bookmarks" class="subpanel">
           <div id="bookmarks-wall-list" class="stack-list"></div>
         </div>
       </section>
 
       <!-- ============================================================= -->
-      <!-- العرض 3: حسابي وإعدادات التطبيق وتخصيص القراءة                 -->
+      <!-- العالم 5: حسابي والإعدادات الشاملة                             -->
       <!-- ============================================================= -->
       <section id="view-profile" class="view-section">
-        <!-- بطاقة الحساب / تسجيل الدخول -->
+
+        <!-- بطاقة تسجيل الدخول للضيوف -->
         <div id="profile-guest-card" class="glass-panel profile-card">
           <div class="profile-hero-icon">
-            <span class="ms-icon">menu_book</span>
+            <span class="ms-icon">person</span>
           </div>
-          <h3>سجّل دخولك لمزامنة مكتبتك السحابية</h3>
-          <p class="section-sub">بمجرد الدخول بنفس حسابك في المتجر، تفتح لك اشتراكاتك وكتبك كمؤلف، وتتم مزامنة صفحاتك واقتباساتك بين كل أجهزتك تلقائياً.</p>
+          <h3>مساحة حسابك في «ص»</h3>
+          <p class="field-hint">سجّل الدخول بحساب Google لمزامنة تقدمك واقتباساتك، والتبديل السلس بين الحسابات والاشتراكات.</p>
           <button type="button" id="btn-profile-google-login" class="btn btn-primary btn-lg">
             <span class="ms-icon">login</span>
             <span>الدخول بحساب Google</span>
           </button>
         </div>
 
-        <div id="profile-member-card" class="glass-panel profile-member-card hidden">
+        <!-- بطاقة الحساب النشط + مبدّل حسابات Google + تعديل الاسم والصورة والمدرسة -->
+        <div id="profile-member-card" class="glass-panel settings-card hidden">
           <div class="member-head">
-            <img id="prof-avatar" class="member-avatar hidden" alt="">
-            <div class="member-info">
-              <h3 id="prof-name">قارئ الدار</h3>
-              <span id="prof-email" dir="ltr"></span>
-              <div id="prof-badges" class="inline-actions" style="margin-top:6px;"></div>
-            </div>
-            <button type="button" id="btn-profile-logout" class="btn btn-danger btn-xs">
-              <span class="ms-icon">logout</span>
-              <span>خروج</span>
+            <button type="button" id="btn-change-avatar" class="avatar-edit-wrap" title="تغيير الصورة الشخصية (تُضغط تلقائياً)">
+              <img id="prof-avatar" class="member-avatar hidden" alt="">
+              <span id="prof-avatar-letter" class="member-avatar-letter">ص</span>
+              <span class="avatar-cam-badge"><span class="ms-icon">photo_camera</span></span>
             </button>
+            <div class="member-info">
+              <div class="member-name-row">
+                <h3 id="prof-name" class="safe-text">قارئ ص</h3>
+                <button type="button" id="btn-edit-profile-info" class="minimal-icon-btn icon-xs" title="تعديل الاسم والمدرسة">
+                  <span class="ms-icon">edit</span>
+                </button>
+              </div>
+              <span id="prof-email" dir="ltr" class="field-hint"></span>
+              <span id="prof-school-line" class="field-hint hidden"></span>
+            </div>
           </div>
 
-          <!-- إحصائيات إنجاز القارئ الإيجابية -->
+          <!-- مبدّل الحسابات المتعددة -->
+          <div class="account-switcher-box glass-inset">
+            <div class="card-head-row">
+              <strong>حسابات Google على هذا الجهاز</strong>
+              <button type="button" id="btn-add-switch-account" class="btn btn-soft btn-xs">
+                <span class="ms-icon">switch_account</span>
+                <span>تبديل / إضافة حساب</span>
+              </button>
+            </div>
+            <div id="known-accounts-list" class="known-accounts-list"></div>
+          </div>
+
+          <!-- الحقيبة القرائية (إحصائيات الإنجاز) -->
           <div class="reading-stats-row">
             <div class="rstat-box glass-inset">
               <strong id="stat-books-opened">0</strong>
-              <span>كتاب على الرف</span>
+              <span>في مكتبتي</span>
             </div>
             <div class="rstat-box glass-inset">
               <strong id="stat-books-finished">0</strong>
-              <span>كتاب مكتمل</span>
+              <span>تمت قراءتها</span>
             </div>
             <div class="rstat-box glass-inset">
-              <strong id="stat-quotes-saved">0</strong>
-              <span>اقتباس محفوظ</span>
+              <strong id="stat-reading-streak">0</strong>
+              <span>أيام متتالية</span>
             </div>
+          </div>
+
+          <!-- الشركاء والمكتبات المرتبطة بهذا الحساب -->
+          <div id="my-active-subs-box" class="active-subs-box online-only">
+            <h4 class="mini-subhead">المكتبات النشطة على هذا الحساب</h4>
+            <div id="my-active-subs-list" class="subs-chip-list"></div>
+          </div>
+
+          <div class="inline-actions" style="justify-content:flex-end;">
+            <button type="button" id="btn-profile-logout" class="btn btn-danger btn-xs">
+              <span class="ms-icon">logout</span>
+              <span>تسجيل الخروج</span>
+            </button>
           </div>
         </div>
 
-        <!-- بطاقة الاشتراك الرقمي وتفعيل كوبون الهدية -->
-        <div class="glass-panel settings-card">
-          <div class="card-head-row">
-            <div>
-              <h4>الاشتراك في المكتبة الرقمية</h4>
-              <p id="prof-sub-desc" class="field-hint">تحقق من حالة اشتراكك أو فعّل كوبون هدية فوراً.</p>
-            </div>
-            <span id="prof-sub-pill" class="pill-tag pill-neutral">غير مشترك</span>
-          </div>
-
-          <form id="form-app-redeem-coupon" class="input-with-btn" style="margin-top:10px;">
-            <input type="text" id="app-coupon-input" class="input" dir="ltr" placeholder="أدخل رمز كوبون الهدية (مثال: SQ-GIFT)">
+        <!-- تفعيل كود اشتراك أو هدية من «ص» -->
+        <div class="glass-panel settings-card online-only">
+          <h4>تفعيل كود هدية أو تجربة</h4>
+          <p class="field-hint" style="margin:3px 0 10px;">أدخل رمز التفعيل الصادر من منصة «ص» للاستفادة من الفترة التجريبية أو المسابقات.</p>
+          <form id="form-redeem-code" class="input-with-btn">
+            <input type="text" id="input-redeem-code" class="input" dir="ltr" placeholder="SAAD-XXXX">
             <button type="submit" class="btn btn-primary btn-sm">تفعيل</button>
           </form>
-
-          <div class="inline-actions" style="margin-top:12px;">
-            <a id="link-goto-store-subs" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-soft btn-sm hidden">
-              <span class="ms-icon">storefront</span>
-              <span>استعراض باقات الاشتراك في المتجر</span>
-            </a>
-            <a id="link-goto-store-home" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm hidden">
-              <span class="ms-icon">open_in_new</span>
-              <span>زيارة متجر الدار</span>
-            </a>
-          </div>
         </div>
 
-        <!-- إعدادات تجربة التطبيق الذكية -->
+        <!-- وضع الأوفلاين والاتصال -->
         <div class="glass-panel settings-card">
-          <h4 style="margin:0 0 10px;">تخصيص تجربة التطبيق</h4>
-
+          <h4>وضع الاتصال والأوفلاين</h4>
           <div class="settings-list">
             <label class="setting-row">
               <div>
-                <strong>إظهار ملفات جهازي داخل الرف الشامل</strong>
-                <span>دمج ملفات EPUB و PDF المستوردة من جهازك مع كتب الدار في نفس الرف</span>
+                <strong>تفعيل وضع الأوفلاين (بدون إنترنت)</strong>
+                <span>يخفي كل الأقسام المتصلة بالإنترنت ويُبقي مكتبتك المحلية والكتب المنزّلة فقط</span>
               </div>
-              <input type="checkbox" id="toggle-show-local" class="switch-input" checked>
+              <input type="checkbox" id="toggle-offline-mode" class="switch-input">
+            </label>
+          </div>
+        </div>
+
+        <!-- الأمان والملفات الشخصية (Netflix Style + WebAuthn) -->
+        <div class="glass-panel settings-card">
+          <h4>الأمان والملفات الشخصية</h4>
+          <div class="settings-list">
+            <label class="setting-row">
+              <div>
+                <strong>قفل التطبيق بأمان الهاتف (بصمة / قفل الشاشة)</strong>
+                <span>يستخدم أمان جهازك الأصلي دون الحاجة لحفظ رمز جديد</span>
+              </div>
+              <input type="checkbox" id="toggle-biometric-lock" class="switch-input">
             </label>
 
             <label class="setting-row">
               <div>
-                <strong>وضع المظهر المسائي للواجهة</strong>
-                <span>مظهر داكن هادئ لواجهة المكتبة (مظهر صفحات القراءة مستقل ويمكن تغييره داخل الكتاب)</span>
+                <strong>تفعيل الملفات الشخصية المتعددة (حتى 5 ملفات)</strong>
+                <span>فصل قراءة أفراد العائلة وإضافة وضع خاص للأطفال داخل نفس الحساب</span>
+              </div>
+              <input type="checkbox" id="toggle-multi-profiles" class="switch-input">
+            </label>
+
+            <div id="profiles-manage-row" class="setting-row-action hidden">
+              <span class="field-hint" id="active-profile-label">الملف النشط: الرئيسي</span>
+              <div class="inline-actions">
+                <button type="button" id="btn-switch-profile-now" class="btn btn-soft btn-xs">تبديل الملف</button>
+                <button type="button" id="btn-open-profiles-modal" class="btn btn-ghost btn-xs">إدارة الملفات</button>
+              </div>
+            </div>
+
+            <div class="setting-row-action online-only">
+              <div>
+                <strong>الأجهزة المرتبطة بهذا الحساب</strong>
+                <span class="field-hint" id="devices-count-label">إدارة الأجهزة المسجّلة ضمن حد الاشتراك</span>
+              </div>
+              <button type="button" id="btn-open-devices-modal" class="btn btn-ghost btn-xs">عرض الأجهزة</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- تخصيص التجربة والقراءة -->
+        <div class="glass-panel settings-card">
+          <h4>تخصيص التجربة</h4>
+          <div class="settings-list">
+            <label class="setting-row">
+              <div>
+                <strong>المظهر المسائي للواجهة</strong>
+                <span>وضع داكن مريح لواجهة التطبيق (مستقل عن ألوان ورق الكتاب)</span>
               </div>
               <input type="checkbox" id="toggle-app-dark" class="switch-input">
             </label>
 
             <label class="setting-row">
               <div>
-                <strong>عرض تقدير الدقائق المتبقية للفصل (اختياري)</strong>
-                <span>يُحسب وفق سرعتك الشخصية الهادئة — مُعطّل افتراضياً حتى تقرأ بلا استعجال أو ضغط</span>
+                <strong>الورق الليلي التلقائي مساءً</strong>
+                <span>تحويل خلفية القارئ تلقائياً للوضع الليلي عند حلول المساء</span>
               </div>
-              <input type="checkbox" id="toggle-show-time-est" class="switch-input">
+              <input type="checkbox" id="toggle-auto-night-paper" class="switch-input">
             </label>
+
+            <label class="setting-row">
+              <div>
+                <strong>مشاركة ملفات هذا الجهاز مع جميع الحسابات</strong>
+                <span>إظهار كتب EPUB و PDF المستوردة من الهاتف لكل حساب يُفتح على هذا الجهاز</span>
+              </div>
+              <input type="checkbox" id="toggle-share-local-files" class="switch-input" checked>
+            </label>
+
+            <div class="setting-row">
+              <div>
+                <strong>عدد الكتب في سكة «أكمل رحلتك»</strong>
+                <span>التحكم في عدد آخر الكتب الظاهرة في الشريط العلوي</span>
+              </div>
+              <select id="select-continue-count" class="input input-compact">
+                <option value="3">3 كتب</option>
+                <option value="5" selected>5 كتب</option>
+                <option value="10">10 كتب</option>
+                <option value="15">15 كتاباً</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <strong>إخفاء أدوات القراءة تلقائياً</strong>
+                <span>المدة قبل اختفاء أشرطة القارئ والعودة لملء الشاشة</span>
+              </div>
+              <select id="select-hud-timeout" class="input input-compact">
+                <option value="5">5 ثوانٍ</option>
+                <option value="8" selected>8 ثوانٍ</option>
+                <option value="15">15 ثانية</option>
+                <option value="30">30 ثانية</option>
+                <option value="0">يدوي باللمس فقط</option>
+              </select>
+            </div>
           </div>
         </div>
 
-        <!-- إدارة الخزنة المحلية (Offline Vault) والتثبيت -->
+        <!-- الخزنة المحلية والتثبيت -->
         <div class="glass-panel settings-card">
           <div class="card-head-row">
             <div>
-              <h4>الخزنة المحلية (القراءة بدون إنترنت)</h4>
-              <p id="vault-storage-info" class="field-hint">تُحفظ كتبك المنزّلة وملفات جهازك بأمان داخل التطبيق.</p>
+              <h4>الخزنة المحلية</h4>
+              <p id="vault-storage-info" class="field-hint">حفظ الكتب وملفات الجهاز للعمل بدون إنترنت.</p>
             </div>
             <button type="button" id="btn-clear-offline-cache" class="btn btn-danger btn-xs">تنظيف الكتب المنزّلة</button>
           </div>
-
-          <div id="pwa-install-box" class="inline-actions hidden" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border-subtle);">
-            <button type="button" id="btn-install-pwa-profile" class="btn btn-primary btn-block">
+          <div id="pwa-install-box" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border-subtle);">
+            <button type="button" id="btn-install-pwa" class="btn btn-primary btn-block">
               <span class="ms-icon">install_mobile</span>
-              <span>تثبيت تطبيق دار صفقات على شاشة جهازك</span>
+              <span>تثبيت تطبيق «ص» على جهازك</span>
             </button>
+          </div>
+        </div>
+
+        <!-- عن تطبيق ص (الروابط الاجتماعية الهادئة والوثائق القانونية) -->
+        <div class="glass-panel settings-card about-saad-card">
+          <div class="about-saad-head">
+            <span class="saad-glyph-mini">ص</span>
+            <div>
+              <strong id="about-app-name">تطبيق ص</strong>
+              <span class="field-hint">مساحة قراءة مستقلة</span>
+            </div>
+          </div>
+          <div id="saad-social-links" class="social-links-row hidden"></div>
+          <div class="about-legal-links">
+            <button type="button" class="link-btn" data-open-legal="terms">شروط الاستخدام</button>
+            <span>·</span>
+            <button type="button" class="link-btn" data-open-legal="privacy">سياسة الخصوصية</button>
           </div>
         </div>
       </section>
@@ -381,196 +849,176 @@
   </div>
 
   <!-- ================================================================== -->
-  <!-- 2. واجهة القارئ التفاعلي الفاخر (Fullscreen Reader View)           -->
+  <!-- 2. واجهة القارئ التفاعلي بملء الشاشة الحقيقي (Immersive Reader)    -->
   <!-- ================================================================== -->
-  <section id="view-reader" class="reader-shell hidden" data-reader-theme="ivory">
+  <section id="view-reader" class="reader-shell hud-hidden hidden" data-reader-theme="ivory">
 
-    <!-- طبقة دفء الورق (Eye-Comfort Warmth Filter) -->
+    <!-- طبقة دفء الورق -->
     <div id="reader-warmth-overlay" class="reader-warmth-overlay" aria-hidden="true"></div>
 
-    <!-- الشريط العلوي للقارئ (يختفي بلمسة واحدة على منتصف الصفحة) -->
+    <!-- الشريط العلوي العائم فوق الكتاب (لا يزحزح الصفحة) -->
     <header id="reader-top-hud" class="reader-top-hud">
       <div class="reader-hud-left">
-        <button type="button" id="btn-reader-close" class="reader-icon-btn" title="العودة للمكتبة" aria-label="العودة للمكتبة">
+        <button type="button" id="btn-reader-close" class="reader-icon-btn" title="إغلاق القارئ" aria-label="إغلاق">
           <span class="ms-icon">arrow_forward</span>
         </button>
         <div class="reader-title-meta">
           <strong id="reader-book-title" class="safe-text">عنوان الكتاب</strong>
-          <span id="reader-chapter-label" class="safe-text">جاري التحميل...</span>
+          <span id="reader-chapter-label" class="safe-text"></span>
         </div>
       </div>
 
       <div class="reader-hud-right">
-        <button type="button" id="btn-reader-offline-save" class="reader-icon-btn hidden" title="حفظ للقراءة بدون إنترنت" aria-label="حفظ بدون إنترنت">
+        <button type="button" id="btn-reader-offline-save" class="reader-icon-btn hidden" title="حفظ بدون إنترنت" aria-label="حفظ بدون إنترنت">
           <span class="ms-icon">cloud_download</span>
         </button>
-        <button type="button" id="btn-reader-audio-top" class="reader-icon-btn" title="استوديو الصوتيات وأصوات الطبيعة" aria-label="الصوتيات">
+        <button type="button" id="btn-reader-audio-top" class="reader-icon-btn" title="الصوتيات" aria-label="الصوتيات">
           <span class="ms-icon">headphones</span>
         </button>
-        <button type="button" id="btn-reader-bookmark-top" class="reader-icon-btn" title="إضافة إشارة مرجعية" aria-label="إشارة مرجعية">
+        <button type="button" id="btn-reader-bookmark-top" class="reader-icon-btn" title="إشارة مرجعية" aria-label="إشارة مرجعية">
           <span class="ms-icon">bookmark_border</span>
         </button>
       </div>
     </header>
 
-    <!-- شريط التحديد العائم عند تظليل جملة داخل الكتاب -->
+    <!-- شريط التحديد العائم (تظليل + ملاحظة + من هذه الشخصية؟) -->
     <div id="reader-selection-bar" class="reader-selection-bar glass-panel glass-strong hidden">
       <div class="sel-colors">
-        <button type="button" class="hl-dot hl-amber" data-hl-color="amber" title="تظليل ذهبي" aria-label="تظليل ذهبي"></button>
-        <button type="button" class="hl-dot hl-rose" data-hl-color="rose" title="تظليل وردي" aria-label="تظليل وردي"></button>
-        <button type="button" class="hl-dot hl-mint" data-hl-color="mint" title="تظليل أخضر" aria-label="تظليل أخضر"></button>
-        <button type="button" class="hl-dot hl-sky" data-hl-color="sky" title="تظليل أزرق" aria-label="تظليل أزرق"></button>
+        <button type="button" class="hl-dot hl-amber" data-hl-color="amber" aria-label="تظليل ذهبي"></button>
+        <button type="button" class="hl-dot hl-rose" data-hl-color="rose" aria-label="تظليل وردي"></button>
+        <button type="button" class="hl-dot hl-mint" data-hl-color="mint" aria-label="تظليل أخضر"></button>
+        <button type="button" class="hl-dot hl-sky" data-hl-color="sky" aria-label="تظليل أزرق"></button>
       </div>
       <span class="sel-divider"></span>
       <button type="button" id="btn-sel-note" class="sel-action-btn" title="إضافة ملاحظة">
         <span class="ms-icon">edit_note</span>
-        <span>ملاحظة</span>
-      </button>
-      <button type="button" id="btn-sel-quote-card" class="sel-action-btn" title="تحويل إلى بطاقة اقتباس">
-        <span class="ms-icon">palette</span>
-        <span>بطاقة</span>
       </button>
       <button type="button" id="btn-sel-who" class="sel-action-btn" title="من هذه الشخصية؟ (بحث بلا حرق)">
         <span class="ms-icon">person_search</span>
-        <span>من هذا؟</span>
       </button>
       <button type="button" id="btn-sel-close" class="sel-action-btn" aria-label="إغلاق">
         <span class="ms-icon">close</span>
       </button>
     </div>
 
-    <!-- مسرح القراءة (EPUB أو PDF) -->
+    <!-- مسرح القراءة بملء الشاشة 100% -->
     <div id="reader-stage" class="reader-stage">
-      <!-- مؤشر تحميل الكتاب -->
       <div id="reader-loading" class="reader-loading hidden">
         <div class="loader-ring"></div>
-        <span id="reader-loading-msg">جاري فتح صفحات الكتاب...</span>
+        <span id="reader-loading-msg">جاري تجهيز الصفحات...</span>
       </div>
 
       <!-- حاوية EPUB -->
       <div id="epub-viewer" class="epub-viewer hidden"></div>
 
-      <!-- حاوية PDF التفاعلية -->
-      <div id="pdf-viewer" class="pdf-viewer hidden">
-        <div class="pdf-canvas-wrap">
-          <canvas id="pdf-canvas"></canvas>
-        </div>
-        <div class="pdf-zoom-bar glass-panel">
-          <button type="button" id="btn-pdf-zoom-out" class="icon-btn icon-btn-sm" aria-label="تصغير"><span class="ms-icon">remove</span></button>
-          <span id="pdf-zoom-label">100%</span>
-          <button type="button" id="btn-pdf-zoom-in" class="icon-btn icon-btn-sm" aria-label="تكبير"><span class="ms-icon">add</span></button>
-        </div>
+      <!-- حاوية PDF (دعم التمرير العمودي المتصل افتراضياً + وضع الصفحة الواحدة + صفحتين) -->
+      <div id="pdf-viewer" class="pdf-viewer mode-scroll hidden">
+        <div id="pdf-pages-container" class="pdf-pages-container"></div>
       </div>
 
-      <!-- مناطق النقر الجانبية لتقليب الصفحات بسلاسة على الشاشات الكبيرة -->
-      <button type="button" id="btn-page-prev" class="reader-nav-zone zone-prev" aria-label="الصفحة السابقة">
+      <!-- مناطق اللمس والأسهم للتقليب (في وضع الصفحات وللكمبيوتر) -->
+      <button type="button" id="btn-page-prev" class="reader-nav-zone zone-prev hidden" aria-label="الصفحة السابقة">
         <span class="ms-icon">chevron_right</span>
       </button>
-      <button type="button" id="btn-page-next" class="reader-nav-zone zone-next" aria-label="الصفحة التالية">
+      <button type="button" id="btn-page-next" class="reader-nav-zone zone-next hidden" aria-label="الصفحة التالية">
         <span class="ms-icon">chevron_left</span>
       </button>
     </div>
 
-    <!-- شريط الإنجاز السفلي الإيجابي (يختفي مع وضع التركيز العميق) -->
-    <div id="reader-progress-strip" class="reader-progress-strip">
-      <div class="reader-progress-top">
-        <span id="reader-achievement-text">قطعت 0% من الرحلة</span>
-        <span id="reader-time-estimate" class="hidden"></span>
+    <!-- الشريط السفلي العائم للقارئ (التقدم + أدوات القراءة فوق الصفحة) -->
+    <footer id="reader-bottom-hud" class="reader-bottom-hud">
+      <div class="reader-progress-bar-box">
+        <div class="reader-progress-top">
+          <span id="reader-achievement-text">0%</span>
+          <div id="pdf-zoom-controls" class="pdf-zoom-inline hidden">
+            <button type="button" id="btn-pdf-zoom-out" class="reader-mini-btn" aria-label="تصغير"><span class="ms-icon">remove</span></button>
+            <span id="pdf-zoom-label">100%</span>
+            <button type="button" id="btn-pdf-zoom-in" class="reader-mini-btn" aria-label="تكبير"><span class="ms-icon">add</span></button>
+          </div>
+        </div>
+        <input type="range" id="reader-scrubber" class="reader-scrubber" min="0" max="100" value="0" aria-label="شريط التنقل">
       </div>
-      <input type="range" id="reader-scrubber" class="reader-scrubber" min="0" max="100" value="0" aria-label="شريط التنقل في الكتاب">
-    </div>
+
+      <div class="reader-tools-row">
+        <button type="button" class="reader-tool-btn" id="btn-tool-toc" title="الفهرس والإشارات" aria-label="الفهرس">
+          <span class="ms-icon">toc</span>
+        </button>
+        <button type="button" class="reader-tool-btn" id="btn-tool-theme" title="التنسيق ووضع التصفح" aria-label="التنسيق">
+          <span class="ms-icon">text_fields</span>
+        </button>
+        <button type="button" class="reader-tool-btn" id="btn-tool-search" title="بحث بلا حرق" aria-label="بحث">
+          <span class="ms-icon">person_search</span>
+        </button>
+        <button type="button" class="reader-tool-btn" id="btn-tool-audio" title="الصوتيات" aria-label="الصوتيات">
+          <span class="ms-icon">headphones</span>
+        </button>
+        <button type="button" class="reader-tool-btn" id="btn-tool-hide-hud" title="إخفاء الأدوات" aria-label="ملء الشاشة">
+          <span class="ms-icon">fullscreen</span>
+        </button>
+      </div>
+    </footer>
   </section>
 
   <!-- ================================================================== -->
-  <!-- 3. الشريط السفلي العائم الذكي المتحول (Smart Morphing Dock)        -->
+  <!-- 3. الشريط السفلي العائم النظيف بالأيقونات (Icon-First Floating Dock) -->
   <!-- ================================================================== -->
-  <nav id="floating-dock" class="floating-dock glass-panel glass-strong hidden" aria-label="التنقل الذكي">
-    <!-- الوضع 1: التنقل الرئيسي في واجهة التطبيق -->
-    <div id="dock-nav-mode" class="dock-nav-mode">
-      <span id="dock-indicator" class="dock-indicator" aria-hidden="true"></span>
-      <button type="button" class="dock-btn active" data-dock-view="shelf">
-        <span class="ms-icon">shelves</span>
-        <span>مكتبتي</span>
-      </button>
-      <button type="button" class="dock-btn" data-dock-view="quotes">
-        <span class="ms-icon">format_quote</span>
-        <span>اقتباساتي</span>
-      </button>
-      <button type="button" class="dock-btn" id="btn-dock-import">
-        <span class="ms-icon">add_circle</span>
-        <span>استيراد</span>
-      </button>
-      <button type="button" class="dock-btn" data-dock-view="profile">
-        <span class="ms-icon">person</span>
-        <span>حسابي</span>
-      </button>
-    </div>
-
-    <!-- الوضع 2: شريط أدوات القراءة الذكي (يتحول تلقائياً داخل الكتاب) -->
-    <div id="dock-reader-mode" class="dock-reader-mode hidden">
-      <button type="button" class="dock-tool-btn" id="btn-tool-toc">
-        <span class="ms-icon">toc</span>
-        <span>الفهرس</span>
-      </button>
-      <button type="button" class="dock-tool-btn" id="btn-tool-theme">
-        <span class="ms-icon">text_fields</span>
-        <span>التنسيق</span>
-      </button>
-      <button type="button" class="dock-tool-btn" id="btn-tool-search">
-        <span class="ms-icon">person_search</span>
-        <span>بحث</span>
-      </button>
-      <button type="button" class="dock-tool-btn" id="btn-tool-audio">
-        <span class="ms-icon">headphones</span>
-        <span>الصوتيات</span>
-      </button>
-      <button type="button" class="dock-tool-btn" id="btn-tool-focus">
-        <span class="ms-icon">fullscreen</span>
-        <span>تركيز</span>
-      </button>
-    </div>
+  <nav id="floating-dock" class="floating-dock glass-panel glass-strong hidden" aria-label="التنقل الرئيسي">
+    <button type="button" class="dock-btn active" data-dock-view="library" title="مكتبتي" aria-label="مكتبتي">
+      <span class="ms-icon">shelves</span>
+    </button>
+    <button type="button" class="dock-btn online-only" data-dock-view="discover" title="استكشاف" aria-label="استكشاف">
+      <span class="ms-icon">explore</span>
+    </button>
+    <button type="button" class="dock-btn online-only" id="dock-btn-curricula" data-dock-view="curricula" title="منهجي الدراسي" aria-label="منهجي الدراسي">
+      <span class="ms-icon">school</span>
+    </button>
+    <button type="button" class="dock-btn" data-dock-view="quotes" title="اقتباساتي وإشاراتي" aria-label="ذاكرة القراءة">
+      <span class="ms-icon">format_quote</span>
+    </button>
+    <button type="button" class="dock-btn" data-dock-view="profile" title="حسابي والإعدادات" aria-label="حسابي">
+      <span class="ms-icon">person</span>
+    </button>
   </nav>
 
   <!-- ================================================================== -->
-  <!-- 4. النوافذ والألواح التفاعلية الزجاجية (Modals & Sheets)            -->
+  <!-- 4. النوافذ التفاعلية والألواح الزجاجية                              -->
   <!-- ================================================================== -->
   <div id="modal-backdrop" class="modal-backdrop hidden" aria-hidden="true">
 
-    <!-- 4.1 بطاقة تفاصيل الكتاب وبوابة الوصول -->
-    <div id="modal-book-info" class="modal-dialog hidden" role="dialog" aria-modal="true">
-      <div class="modal-header">
-        <h3 id="mbi-header-title">تفاصيل العمل</h3>
+    <!-- 4.1 محرك البحث الذكي (معزول عن المناهج الدراسية) -->
+    <div id="modal-smart-search" class="modal-dialog modal-lg hidden" role="dialog" aria-modal="true">
+      <div class="modal-header search-modal-head">
+        <span class="ms-icon" style="color:var(--brand);">search</span>
+        <input type="search" id="smart-search-input" class="smart-search-input" placeholder="ابحث عن كتاب، مؤلف، مكتبة، أو اقتباس..." autocomplete="off">
+        <button type="button" id="btn-clear-smart-search" class="minimal-icon-btn icon-xs hidden" aria-label="مسح">
+          <span class="ms-icon">close</span>
+        </button>
         <button type="button" class="icon-btn modal-close" aria-label="إغلاق"><span class="ms-icon">close</span></button>
       </div>
       <div class="modal-body">
-        <div class="mbi-hero">
-          <div id="mbi-cover-box" class="mbi-cover-box"></div>
-          <div class="mbi-meta">
-            <div id="mbi-badges" class="inline-actions"></div>
-            <h3 id="mbi-title" class="safe-text"></h3>
-            <p id="mbi-author" class="field-hint safe-text"></p>
-            <p id="mbi-progress" class="mbi-progress-note hidden"></p>
-          </div>
-        </div>
-        <p id="mbi-summary" class="mbi-summary safe-text"></p>
-        <div id="mbi-lock-notice" class="lock-notice glass-inset hidden">
-          <span class="ms-icon">workspace_premium</span>
-          <div>
-            <strong>متاح لمشتركي المكتبة الرقمية</strong>
-            <p>اشترك عبر متجر الدار أو فعّل كوبون هدية من «حسابي» لفتح كامل المكتبة فوراً.</p>
-          </div>
-        </div>
-        <div id="mbi-actions" class="mbi-actions"></div>
+        <!-- اقتراحات ذكية قبل كتابة حرف واحد -->
+        <div id="smart-search-suggestions" class="smart-suggestions"></div>
+        <!-- نتائج البحث الخوارزمي -->
+        <div id="smart-search-results" class="smart-results hidden"></div>
       </div>
     </div>
 
-    <!-- 4.2 استوديو تنسيق القراءة (4 بيئات ورقية + دفء الورق + الخطوط) -->
-    <div id="modal-reader-theme" class="modal-dialog modal-sheet hidden" role="dialog" aria-modal="true">
+    <!-- 4.2 لوحة تنسيق القراءة وأوضاع التصفح -->
+    <div id="modal-reader-theme" class="modal-dialog hidden" role="dialog" aria-modal="true">
       <div class="modal-header">
-        <h3>تنسيق القراءة وراحة العين</h3>
+        <h3>التنسيق ووضع القراءة</h3>
         <button type="button" class="icon-btn modal-close" aria-label="إغلاق"><span class="ms-icon">close</span></button>
       </div>
       <div class="modal-body">
+        <div class="field">
+          <label>وضع تصفح الصفحات</label>
+          <div class="font-pills">
+            <button type="button" class="font-pill active" data-rmode="scroll">عمودي متصل</button>
+            <button type="button" class="font-pill" data-rmode="page">تقليب باللمس</button>
+            <button type="button" class="font-pill" data-rmode="spread">صفحتان (كبير)</button>
+          </div>
+        </div>
+
         <div class="field">
           <label>بيئة الورق</label>
           <div class="theme-swatches">
@@ -584,37 +1032,38 @@
             </button>
             <button type="button" class="swatch-btn" data-rtheme="sage">
               <span class="swatch-circle sw-sage">أ</span>
-              <span>أخضر هادئ</span>
+              <span>هادئ</span>
             </button>
             <button type="button" class="swatch-btn" data-rtheme="amoled">
               <span class="swatch-circle sw-amoled">أ</span>
-              <span>ليلي حالك</span>
+              <span>ليلي</span>
             </button>
           </div>
         </div>
 
         <div class="field">
-          <label for="slider-warmth">شريط دفء الورق (تصفية الضوء الأزرق): <strong id="val-warmth">0%</strong></label>
+          <label for="slider-warmth">دفء الورق: <strong id="val-warmth">0%</strong></label>
           <input type="range" id="slider-warmth" class="range-input" min="0" max="60" value="0">
         </div>
 
-        <div class="field">
-          <label>نوع الخط العربي</label>
-          <div class="font-pills">
-            <button type="button" class="font-pill active" data-rfont="Amiri" style="font-family:'Amiri',serif;">خط أميري الروائي</button>
-            <button type="button" class="font-pill" data-rfont="Readex Pro" style="font-family:'Readex Pro',sans-serif;">خط ريدكس العصري</button>
-            <button type="button" class="font-pill" data-rfont="Tajawal" style="font-family:'Tajawal',sans-serif;">خط تجول الواضح</button>
-          </div>
-        </div>
-
-        <div class="form-grid-2">
+        <div id="epub-typo-controls">
           <div class="field">
-            <label for="slider-font-size">حجم الخط: <strong id="val-font-size">110%</strong></label>
-            <input type="range" id="slider-font-size" class="range-input" min="80" max="180" step="5" value="110">
+            <label>الخط العربي (EPUB)</label>
+            <div class="font-pills">
+              <button type="button" class="font-pill active" data-rfont="Amiri" style="font-family:'Amiri',serif;">أميري</button>
+              <button type="button" class="font-pill" data-rfont="Readex Pro" style="font-family:'Readex Pro',sans-serif;">ريدكس</button>
+              <button type="button" class="font-pill" data-rfont="Tajawal" style="font-family:'Tajawal',sans-serif;">تجول</button>
+            </div>
           </div>
-          <div class="field">
-            <label for="slider-line-height">تباعد الأسطر: <strong id="val-line-height">1.8</strong></label>
-            <input type="range" id="slider-line-height" class="range-input" min="1.3" max="2.4" step="0.1" value="1.8">
+          <div class="form-grid-2" style="margin-top:10px;">
+            <div class="field">
+              <label for="slider-font-size">الحجم: <strong id="val-font-size">110%</strong></label>
+              <input type="range" id="slider-font-size" class="range-input" min="80" max="180" step="5" value="110">
+            </div>
+            <div class="field">
+              <label for="slider-line-height">الأسطر: <strong id="val-line-height">1.8</strong></label>
+              <input type="range" id="slider-line-height" class="range-input" min="1.3" max="2.4" step="0.1" value="1.8">
+            </div>
           </div>
         </div>
       </div>
@@ -627,157 +1076,116 @@
         <button type="button" class="icon-btn modal-close" aria-label="إغلاق"><span class="ms-icon">close</span></button>
       </div>
       <div class="modal-body">
-        <div class="segmented-bar glass-inset" id="toc-tabs">
+        <div class="segmented-bar glass-inset">
           <button type="button" class="seg-btn active" data-toc-tab="chapters">الفصول</button>
           <button type="button" class="seg-btn" data-toc-tab="bookmarks">الإشارات</button>
           <button type="button" class="seg-btn" data-toc-tab="highlights">التظليلات</button>
         </div>
-        <div id="toc-panel-chapters" class="subpanel active">
-          <div id="toc-chapters-list" class="toc-list"></div>
-        </div>
-        <div id="toc-panel-bookmarks" class="subpanel">
-          <div id="toc-bookmarks-list" class="toc-list"></div>
-        </div>
-        <div id="toc-panel-highlights" class="subpanel">
-          <div id="toc-highlights-list" class="toc-list"></div>
-        </div>
+        <div id="toc-panel-chapters" class="subpanel active"><div id="toc-chapters-list" class="toc-list"></div></div>
+        <div id="toc-panel-bookmarks" class="subpanel"><div id="toc-bookmarks-list" class="toc-list"></div></div>
+        <div id="toc-panel-highlights" class="subpanel"><div id="toc-highlights-list" class="toc-list"></div></div>
       </div>
     </div>
 
-    <!-- 4.4 البحث الذكي الخالي من الحرق («من هذه الشخصية؟») -->
+    <!-- 4.4 البحث داخل الكتاب بدون حرق («من هذه الشخصية؟») -->
     <div id="modal-reader-search" class="modal-dialog modal-lg hidden" role="dialog" aria-modal="true">
       <div class="modal-header">
-        <h3>البحث الذكي («من هذه الشخصية؟»)</h3>
+        <h3>البحث داخل الكتاب</h3>
         <button type="button" class="icon-btn modal-close" aria-label="إغلاق"><span class="ms-icon">close</span></button>
       </div>
       <div class="modal-body">
         <form id="form-reader-search" class="input-with-btn">
-          <input type="search" id="reader-search-input" class="input" placeholder="اكتب اسم شخصية أو كلمة للبحث عنها..." required>
-          <button type="submit" id="btn-run-reader-search" class="btn btn-primary btn-sm">بحث</button>
+          <input type="search" id="reader-search-input" class="input" placeholder="اكتب اسم شخصية أو كلمة..." required>
+          <button type="submit" class="btn btn-primary btn-sm">بحث</button>
         </form>
-
         <label class="setting-row glass-inset" style="padding:10px 14px;border-radius:14px;">
           <div>
-            <strong>حماية ضد الحرق (Anti-Spoiler)</strong>
-            <span>عرض النتائج من الفصول التي قرأتها حتى موقعك الحالي فقط — دون كشف أحداث قادمة</span>
+            <strong>حماية ضد الحرق</strong>
+            <span>البحث ضمن الفصول التي وصلت إليها فقط</span>
           </div>
           <input type="checkbox" id="toggle-anti-spoiler" class="switch-input" checked>
         </label>
-
         <div id="reader-search-status" class="field-hint"></div>
         <div id="reader-search-results" class="toc-list"></div>
       </div>
     </div>
 
-    <!-- 4.5 استوديو الصوتيات المدمج (أصوات طبيعة انسيابية بلا موسيقى + مشغّل ملفات الجهاز + مؤقت نوم) -->
+    <!-- 4.5 استوديو الصوتيات الهادئة -->
     <div id="modal-audio-studio" class="modal-dialog modal-lg hidden" role="dialog" aria-modal="true">
       <div class="modal-header">
-        <h3>استوديو الصوتيات الهادئة</h3>
+        <h3>استوديو الصوتيات</h3>
         <button type="button" class="icon-btn modal-close" aria-label="إغلاق"><span class="ms-icon">close</span></button>
       </div>
       <div class="modal-body">
-        <div class="segmented-bar glass-inset" id="audio-studio-tabs">
-          <button type="button" class="seg-btn active" data-audio-tab="nature">
-            <span class="ms-icon">water_drop</span>
-            <span>أصوات الطبيعة (بلا موسيقى)</span>
-          </button>
-          <button type="button" class="seg-btn" data-audio-tab="device">
-            <span class="ms-icon">library_music</span>
-            <span>صوتيات جهازي</span>
-          </button>
+        <div class="segmented-bar glass-inset">
+          <button type="button" class="seg-btn active" data-audio-tab="nature">أصوات الطبيعة</button>
+          <button type="button" class="seg-btn" data-audio-tab="device">صوتيات جهازي</button>
         </div>
 
-        <!-- تبويب أصوات الطبيعة الانسيابية اللامتناهية -->
         <div id="audio-panel-nature" class="subpanel active">
-          <p class="field-hint" style="margin-bottom:10px;">أصوات طبيعية حيّة تُولَّد بتدفق مستمر دون أي تكرار أو انقطاع، وخالية تماماً من الموسيقى. يمكنك مزج أكثر من صوت معاً:</p>
           <div class="nature-grid">
             <div class="nature-card glass-inset" data-nature-card="rain">
               <div class="nature-head">
                 <button type="button" class="nature-toggle-btn" data-nature-toggle="rain">
-                  <span class="ms-icon">rainy</span>
-                  <strong>مطر هادئ</strong>
+                  <span class="ms-icon">rainy</span><strong>مطر هادئ</strong>
                 </button>
                 <span class="pill-tag pill-neutral" id="status-nature-rain">متوقف</span>
               </div>
-              <input type="range" class="range-input nature-vol" data-nature-vol="rain" min="0" max="100" value="45" aria-label="مستوى صوت المطر">
+              <input type="range" class="range-input" data-nature-vol="rain" min="0" max="100" value="45">
             </div>
-
             <div class="nature-card glass-inset" data-nature-card="wind">
               <div class="nature-head">
                 <button type="button" class="nature-toggle-btn" data-nature-toggle="wind">
-                  <span class="ms-icon">air</span>
-                  <strong>حفيف ريح</strong>
+                  <span class="ms-icon">air</span><strong>حفيف ريح</strong>
                 </button>
                 <span class="pill-tag pill-neutral" id="status-nature-wind">متوقف</span>
               </div>
-              <input type="range" class="range-input nature-vol" data-nature-vol="wind" min="0" max="100" value="40" aria-label="مستوى صوت الريح">
+              <input type="range" class="range-input" data-nature-vol="wind" min="0" max="100" value="40">
             </div>
-
             <div class="nature-card glass-inset" data-nature-card="fire">
               <div class="nature-head">
                 <button type="button" class="nature-toggle-btn" data-nature-toggle="fire">
-                  <span class="ms-icon">local_fire_department</span>
-                  <strong>موقد نار دافئ</strong>
+                  <span class="ms-icon">local_fire_department</span><strong>موقد دافئ</strong>
                 </button>
                 <span class="pill-tag pill-neutral" id="status-nature-fire">متوقف</span>
               </div>
-              <input type="range" class="range-input nature-vol" data-nature-vol="fire" min="0" max="100" value="50" aria-label="مستوى صوت الموقد">
+              <input type="range" class="range-input" data-nature-vol="fire" min="0" max="100" value="50">
             </div>
           </div>
           <div class="inline-actions" style="margin-top:10px;justify-content:flex-end;">
-            <button type="button" id="btn-stop-all-nature" class="btn btn-ghost btn-xs">إيقاف كل أصوات الطبيعة</button>
+            <button type="button" id="btn-stop-all-nature" class="btn btn-ghost btn-xs">إيقاف الكل</button>
           </div>
         </div>
 
-        <!-- تبويب مشغّل الصوتيات من جهاز القارئ بكامل أدواته -->
         <div id="audio-panel-device" class="subpanel">
           <div class="device-player-card glass-inset">
             <div class="dp-now-playing">
               <span class="ms-icon dp-disc" id="dp-disc-icon">album</span>
               <div style="flex:1;min-width:0;">
-                <strong id="dp-track-title" class="safe-text">لم تختر ملفاً صوتياً بعد</strong>
-                <span id="dp-track-sub" class="field-hint">اختر ملفاً صوتياً أو أكثر من ذاكرة جهازك (MP3, M4A, WAV)</span>
+                <strong id="dp-track-title" class="safe-text">اختر ملفاً صوتياً</strong>
+                <span id="dp-track-sub" class="field-hint">MP3, M4A, WAV</span>
               </div>
-              <button type="button" id="btn-pick-audio-files" class="btn btn-soft btn-xs">
-                <span class="ms-icon">folder_open</span>
-                <span>إضافة صوت</span>
-              </button>
+              <button type="button" id="btn-pick-audio-files" class="btn btn-soft btn-xs">إضافة</button>
             </div>
-
             <div class="dp-seek-wrap">
               <span id="dp-cur-time" dir="ltr">00:00</span>
-              <input type="range" id="dp-seek-bar" class="range-input" min="0" max="100" value="0" aria-label="شريط التقديم والتأخير">
+              <input type="range" id="dp-seek-bar" class="range-input" min="0" max="100" value="0">
               <span id="dp-dur-time" dir="ltr">00:00</span>
             </div>
-
             <div class="dp-controls">
-              <button type="button" id="btn-dp-loop" class="icon-btn icon-btn-sm" title="تكرار المقطع" aria-label="تكرار">
-                <span class="ms-icon">repeat</span>
-              </button>
-              <button type="button" id="btn-dp-prev" class="icon-btn" title="السابق" aria-label="السابق">
-                <span class="ms-icon">skip_next</span>
-              </button>
-              <button type="button" id="btn-dp-play" class="btn btn-primary dp-play-btn" title="تشغيل / إيقاف" aria-label="تشغيل">
-                <span class="ms-icon" id="dp-play-icon">play_arrow</span>
-              </button>
-              <button type="button" id="btn-dp-next" class="icon-btn" title="التالي" aria-label="التالي">
-                <span class="ms-icon">skip_previous</span>
-              </button>
-              <div class="dp-vol-wrap">
-                <span class="ms-icon" style="font-size:18px;color:var(--ink-secondary);">volume_up</span>
-                <input type="range" id="dp-vol-bar" class="range-input" min="0" max="100" value="75" aria-label="مستوى الصوت">
-              </div>
+              <button type="button" id="btn-dp-loop" class="icon-btn icon-btn-sm" aria-label="تكرار"><span class="ms-icon">repeat</span></button>
+              <button type="button" id="btn-dp-prev" class="icon-btn" aria-label="السابق"><span class="ms-icon">skip_next</span></button>
+              <button type="button" id="btn-dp-play" class="btn btn-primary dp-play-btn" aria-label="تشغيل"><span class="ms-icon" id="dp-play-icon">play_arrow</span></button>
+              <button type="button" id="btn-dp-next" class="icon-btn" aria-label="التالي"><span class="ms-icon">skip_previous</span></button>
             </div>
-
             <div id="dp-playlist" class="dp-playlist"></div>
           </div>
         </div>
 
-        <!-- مؤقت النوم المشترك (يوقف الطبيعة وصوتيات الجهاز تلقائياً) -->
         <div class="sleep-timer-box glass-inset">
           <div class="sleep-timer-head">
-            <span class="ms-icon" style="color:var(--brand);">bedtime</span>
-            <strong>مؤقت النوم التلقائي</strong>
+            <span class="ms-icon">bedtime</span>
+            <strong>مؤقت النوم</strong>
             <span id="sleep-timer-countdown" class="pill-tag pill-accent hidden" dir="ltr"></span>
           </div>
           <div class="sleep-timer-pills">
@@ -791,7 +1199,112 @@
       </div>
     </div>
 
-    <!-- 4.6 نافذة إضافة / تعديل ملاحظة على تظليل -->
+    <!-- 4.6 تعديل بيانات كتاب محلي (الاسم، المؤلف، الوصف، الغلاف، الرف) -->
+    <div id="modal-edit-local-book" class="modal-dialog hidden" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3>تعديل بيانات الكتاب</h3>
+        <button type="button" class="icon-btn modal-close" aria-label="إغلاق"><span class="ms-icon">close</span></button>
+      </div>
+      <form id="form-edit-local-book" class="modal-body">
+        <div class="edit-cover-row">
+          <div id="edit-local-cover-preview" class="edit-cover-preview"></div>
+          <div>
+            <button type="button" id="btn-pick-local-cover" class="btn btn-soft btn-sm">تغيير الغلاف</button>
+            <p class="field-hint" style="margin-top:6px;">تُضغط الصورة تلقائياً لتبقى مكتبتك خفيفة.</p>
+          </div>
+        </div>
+        <div class="field">
+          <label for="edit-local-title">اسم الكتاب</label>
+          <input type="text" id="edit-local-title" class="input" required>
+        </div>
+        <div class="field">
+          <label for="edit-local-author">المؤلف / التصنيف</label>
+          <input type="text" id="edit-local-author" class="input">
+        </div>
+        <div class="field">
+          <label for="edit-local-summary">وصف الكتاب</label>
+          <textarea id="edit-local-summary" class="input textarea" rows="3"></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost modal-close">إلغاء</button>
+          <button type="submit" class="btn btn-primary">حفظ التعديلات</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 4.7 إدارة الرفوف والمجموعات المخصصة -->
+    <div id="modal-custom-shelves" class="modal-dialog modal-sm hidden" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="custom-shelves-modal-title">رفوفي المخصصة</h3>
+        <button type="button" class="icon-btn modal-close" aria-label="إغلاق"><span class="ms-icon">close</span></button>
+      </div>
+      <div class="modal-body">
+        <form id="form-new-shelf" class="input-with-btn">
+          <input type="text" id="input-new-shelf-name" class="input" placeholder="مثال: روايات السهرة، كتب مؤلف..." required>
+          <button type="submit" class="btn btn-primary btn-sm">إنشاء</button>
+        </form>
+        <div id="custom-shelves-modal-list" class="stack-list"></div>
+      </div>
+    </div>
+
+    <!-- 4.8 تعديل الاسم واسم المدرسة -->
+    <div id="modal-edit-profile" class="modal-dialog modal-sm hidden" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3>تعديل بياناتي</h3>
+        <button type="button" class="icon-btn modal-close" aria-label="إغلاق"><span class="ms-icon">close</span></button>
+      </div>
+      <form id="form-edit-profile" class="modal-body">
+        <div class="field">
+          <label for="edit-prof-name">الاسم الظاهر في التعليقات والتقييمات</label>
+          <input type="text" id="edit-prof-name" class="input" required maxlength="50">
+        </div>
+        <div class="field">
+          <label for="edit-prof-school">اسم المدرسة (اختياري — يظهر في تقييمات المناهج)</label>
+          <input type="text" id="edit-prof-school" class="input" maxlength="70" placeholder="مثال: ثانوية النهضة">
+          <p class="field-hint">ننصح بكتابة اسمك الحقيقي واسم مدرستك لتكون تقييماتك للمناهج الدراسية موثوقة وذات أثر.</p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost modal-close">إلغاء</button>
+          <button type="submit" class="btn btn-primary">حفظ</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 4.9 إدارة الملفات الشخصية (Netflix Style — حتى 5 ملفات) -->
+    <div id="modal-manage-profiles" class="modal-dialog hidden" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3>الملفات الشخصية (حتى 5)</h3>
+        <button type="button" class="icon-btn modal-close" aria-label="إغلاق"><span class="ms-icon">close</span></button>
+      </div>
+      <div class="modal-body">
+        <div id="manage-profiles-list" class="stack-list"></div>
+        <form id="form-add-subprofile" class="glass-inset" style="padding:12px;">
+          <div class="field">
+            <label for="subprof-name">إضافة ملف جديد</label>
+            <input type="text" id="subprof-name" class="input" placeholder="الاسم (مثال: سارة أو ملف الأطفال)" maxlength="24" required>
+          </div>
+          <label class="setting-row" style="border:none;padding:8px 0 4px;">
+            <div><strong>وضع الأطفال</strong><span>يعرض المحتوى المناسب للأطفال فقط بواجهة مبسطة</span></div>
+            <input type="checkbox" id="subprof-kids" class="switch-input">
+          </label>
+          <button type="submit" class="btn btn-primary btn-sm btn-block" style="margin-top:8px;">إضافة الملف</button>
+        </form>
+      </div>
+    </div>
+
+    <!-- 4.10 إدارة الأجهزة المسجلة وحد الأجهزة -->
+    <div id="modal-devices" class="modal-dialog hidden" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="devices-modal-title">الأجهزة المسجّلة</h3>
+        <button type="button" class="icon-btn modal-close" aria-label="إغلاق"><span class="ms-icon">close</span></button>
+      </div>
+      <div class="modal-body">
+        <p id="devices-modal-desc" class="field-hint"></p>
+        <div id="devices-list" class="stack-list"></div>
+      </div>
+    </div>
+
+    <!-- 4.11 إضافة ملاحظة على تظليل -->
     <div id="modal-note" class="modal-dialog modal-sm hidden" role="dialog" aria-modal="true">
       <div class="modal-header">
         <h3>ملاحظة شخصية</h3>
@@ -799,90 +1312,62 @@
       </div>
       <form id="form-note" class="modal-body">
         <blockquote id="note-quote-preview" class="note-quote-preview safe-text"></blockquote>
-        <div class="field">
-          <label for="note-text-input">انطباعك أو ملاحظتك على هذا المقطع</label>
-          <textarea id="note-text-input" class="input textarea" rows="3" placeholder="اكتب خاطرتك هنا..."></textarea>
-        </div>
+        <textarea id="note-text-input" class="input textarea" rows="3" placeholder="اكتب خاطرتك هنا..."></textarea>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost modal-close">إلغاء</button>
-          <button type="submit" class="btn btn-primary">حفظ الملاحظة</button>
+          <button type="submit" class="btn btn-primary">حفظ</button>
         </div>
       </form>
     </div>
 
-    <!-- 4.7 مولّد بطاقة الاقتباس الفنية للمشاركة (Canvas) -->
-    <div id="modal-quote-card" class="modal-dialog hidden" role="dialog" aria-modal="true">
+    <!-- 4.12 تنبيهات الإصدارات الجديدة من المكتبات المتابَعة -->
+    <div id="modal-notifications" class="modal-dialog hidden" role="dialog" aria-modal="true">
       <div class="modal-header">
-        <h3>تصميم بطاقة اقتباس للمشاركة</h3>
+        <h3>الإصدارات الجديدة</h3>
         <button type="button" class="icon-btn modal-close" aria-label="إغلاق"><span class="ms-icon">close</span></button>
       </div>
       <div class="modal-body">
-        <div class="quote-canvas-wrap">
-          <canvas id="quote-card-canvas" width="1080" height="1080"></canvas>
-        </div>
-        <div class="field">
-          <label for="quote-card-text">نص الاقتباس</label>
-          <textarea id="quote-card-text" class="input textarea" rows="2"></textarea>
-        </div>
-        <div class="quote-style-row">
-          <button type="button" class="quote-style-chip active" data-qstyle="crimson">الأحمر الملكي</button>
-          <button type="button" class="quote-style-chip" data-qstyle="ivory">العاجي الفاخر</button>
-          <button type="button" class="quote-style-chip" data-qstyle="sage">الأخضر الهادئ</button>
-          <button type="button" class="quote-style-chip" data-qstyle="night">الليلي الذهبي</button>
-        </div>
-        <div class="modal-footer">
-          <button type="button" id="btn-download-quote" class="btn btn-soft">
-            <span class="ms-icon">download</span>
-            <span>حفظ الصورة</span>
-          </button>
-          <button type="button" id="btn-share-quote" class="btn btn-primary">
-            <span class="ms-icon">share</span>
-            <span>مشاركة البطاقة</span>
-          </button>
-        </div>
+        <div id="notifications-list" class="stack-list"></div>
       </div>
     </div>
 
-    <!-- 4.8 احتفاء إتمام الكتاب (شهادة الإتمام + التقييم الفوري لصفحة الكتاب بالمتجر) -->
-    <div id="modal-completion" class="modal-dialog hidden" role="dialog" aria-modal="true">
+    <!-- 4.13 احتفاء إتمام الكتاب وتشجيع التقييم السريع -->
+    <div id="modal-completion" class="modal-dialog modal-sm hidden" role="dialog" aria-modal="true">
       <div class="modal-header">
-        <h3>مبارك لك إتمام الرحلة!</h3>
+        <h3>مبارك لك إتمام الكتاب!</h3>
         <button type="button" class="icon-btn modal-close" aria-label="إغلاق"><span class="ms-icon">close</span></button>
       </div>
-      <div class="modal-body">
-        <div class="completion-banner glass-inset">
-          <span class="ms-icon completion-trophy">workspace_premium</span>
-          <h3 id="comp-book-title" class="safe-text">أتممت قراءة الكتاب</h3>
-          <p id="comp-book-author" class="field-hint"></p>
-          <div class="inline-actions" style="justify-content:center;margin-top:8px;">
-            <button type="button" id="btn-share-certificate" class="btn btn-soft btn-sm">
-              <span class="ms-icon">share</span>
-              <span>مشاركة شهادة الإتمام</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- التقييم الفوري المباشر إلى المتجر العام (يظهر لكتب الدار فقط) -->
-        <form id="form-completion-review" class="completion-review-box hidden">
-          <h4>ما رأيك في هذا العمل؟ (يُنشر مباشرة في المتجر)</h4>
+      <div class="modal-body" style="text-align:center;">
+        <span class="ms-icon completion-trophy">workspace_premium</span>
+        <h3 id="comp-book-title" class="safe-text" style="margin:4px 0;"></h3>
+        <p id="comp-book-sub" class="field-hint">أُضيف تلقائياً إلى قسم «تمت القراءة» في مكتبتك.</p>
+        <div id="comp-rate-box" class="hidden" style="margin-top:10px;">
+          <p class="field-hint" style="margin-bottom:6px;">كم تمنح هذا الكتاب من 5؟</p>
           <div class="star-picker" id="comp-star-picker">
-            <button type="button" class="star-btn active" data-cstar="1">★</button>
-            <button type="button" class="star-btn active" data-cstar="2">★</button>
-            <button type="button" class="star-btn active" data-cstar="3">★</button>
-            <button type="button" class="star-btn active" data-cstar="4">★</button>
-            <button type="button" class="star-btn active" data-cstar="5">★</button>
+            <button type="button" class="star-btn" data-cstar="1">★</button>
+            <button type="button" class="star-btn" data-cstar="2">★</button>
+            <button type="button" class="star-btn" data-cstar="3">★</button>
+            <button type="button" class="star-btn" data-cstar="4">★</button>
+            <button type="button" class="star-btn" data-cstar="5">★</button>
           </div>
-          <input type="hidden" id="comp-rating-val" value="5">
-          <textarea id="comp-comment-input" class="input textarea" rows="2" placeholder="شارك قراء الدار انطباعك حول هذا الكتاب..."></textarea>
-          <button type="submit" id="btn-submit-comp-review" class="btn btn-primary btn-block">إرسال التقييم إلى المتجر</button>
-        </form>
+          <button type="button" id="btn-comp-open-review" class="btn btn-primary btn-block btn-sm" style="margin-top:10px;">نشر التقييم في صفحة الكتاب</button>
+        </div>
       </div>
     </div>
 
-    <!-- 4.9 نافذة التأكيد السريع -->
+    <!-- 4.14 نافذة شروط الاستخدام وسياسة الخصوصية -->
+    <div id="modal-legal" class="modal-dialog modal-lg hidden" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="legal-modal-title">شروط الاستخدام</h3>
+        <button type="button" class="icon-btn modal-close" aria-label="إغلاق"><span class="ms-icon">close</span></button>
+      </div>
+      <div id="legal-modal-body" class="modal-body legal-prose"></div>
+    </div>
+
+    <!-- 4.15 نافذة التأكيد السريع -->
     <div id="modal-action" class="modal-dialog modal-sm hidden" role="alertdialog" aria-modal="true">
       <div class="modal-body" style="text-align:center;padding:24px 20px;">
-        <div id="action-icon-bubble" class="action-icon-bubble">
+        <div class="action-icon-bubble">
           <span class="ms-icon" id="action-icon-name">help</span>
         </div>
         <h3 id="action-title" style="margin:6px 0 4px;">تأكيد</h3>
