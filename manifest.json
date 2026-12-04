@@ -1,20 +1,20 @@
 {
-  "name": "دار صفقات كتابية — تطبيق القراءة",
-  "short_name": "قارئ صفقات",
-  "description": "تطبيق القراءة السحابية والمحلية لدار صفقات كتابية للنشر والتوزيع",
+  "name": "ص — مساحة القراءة",
+  "short_name": "ص",
+  "description": "منصة قراءة رقمية مستقلة وسحابية لملفاتك ومكتباتك المفضلة.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
   "dir": "rtl",
   "lang": "ar",
-  "theme_color": "#8b1a2b",
-  "background_color": "#f7f2ee",
-  "categories": ["books", "education", "lifestyle"],
+  "theme_color": "#1e3a5f",
+  "background_color": "#f5f2ed",
+  "categories": ["books", "education"],
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%239f2034'/%3E%3Cstop offset='100%25' stop-color='%23630f1d'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='512' height='512' rx='112' fill='url(%23g)'/%3E%3Crect x='36' y='36' width='440' height='440' rx='84' fill='none' stroke='%23d4a559' stroke-opacity='0.5' stroke-width='6'/%3E%3Cpath d='M132 160c36 0 84 12 124 38 40-26 88-38 124-38v192c-36 0-84 12-124 38-40-26-88-38-124-38V160z' fill='none' stroke='%23fff8ee' stroke-width='22' stroke-linejoin='round'/%3E%3Cline x1='256' y1='198' x2='256' y2='390' stroke='%23e2b66b' stroke-width='16' stroke-linecap='round'/%3E%3C/svg%3E",
-      "sizes": "any",
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='128' fill='%231e3a5f'/%3E%3Cpath d='M384 264c0 56-52 92-124 92-45 0-77-14-95-38-11 34-37 62-81 62-21 0-38-6-52-15l19-38c9 6 18 9 28 9 28 0 45-20 45-55v-65h48v42c14 35 44 54 88 54 45 0 75-18 75-47 0-26-24-42-61-42-34 0-62 14-86 37l-27-35c33-30 72-46 118-46 61 0 105 34 105 87z' fill='%23ffffff'/%3E%3C/svg%3E",
+      "sizes": "192x192 512x512",
       "type": "image/svg+xml",
       "purpose": "any maskable"
     }
