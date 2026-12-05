@@ -1,14 +1,13 @@
 /* ==========================================================================
-   تطبيق «ص» (saad-app) — Service Worker
-   - إقلاع فوري للهيكل الأساسي (App Shell)
-   - تخزين صامت لمحركات القراءة (PDF.js + Arabic CMaps + EPUB.js) والخطوط
-   - عمل سلس في وضع الأوفلاين دون اعتراض طلبات Firebase الحية
+   تطبيق «ص» (saad-app) — Service Worker v3.0
+   - استراتيجية Network-First لملفات التطبيق لضمان التحديث الفوري عن بُعد
+   - استراتيجية Cache-First لمحركات القراءة والخطوط لتشغيل سريع بدون إنترنت
    ========================================================================== */
 
-const SHELL_CACHE = "saad-shell-v1";
-const RUNTIME_CACHE = "saad-runtime-v1";
+const SHELL_CACHE = "saad-app-shell-v3";
+const RUNTIME_CACHE = "saad-runtime-libs-v3";
 
-const APP_SHELL_ASSETS = [
+const CORE_ASSETS = [
   "./",
   "./index.html",
   "./style.css",
@@ -16,41 +15,30 @@ const APP_SHELL_ASSETS = [
   "./manifest.json"
 ];
 
-// النطاقات الثابتة لمحركات القراءة والخطوط (تُخزَّن تلقائياً للفتح الفوري والأوفلاين)
-const IMMUTABLE_CDN_HOSTS = [
+const CACHEABLE_CDN_HOSTS = [
   "cdnjs.cloudflare.com",
   "cdn.jsdelivr.net",
   "fonts.googleapis.com",
   "fonts.gstatic.com"
 ];
 
-// النطاقات الحية التي لا يجوز تخزينها مؤقتاً
-const BYPASS_HOSTS = [
-  "firestore.googleapis.com",
-  "identitytoolkit.googleapis.com",
-  "securetoken.googleapis.com",
-  "firebaseinstallations.googleapis.com",
-  "www.google-analytics.com"
-];
-
 self.addEventListener("install", (event) => {
+  self.skipWaiting();
   event.waitUntil(
     caches.open(SHELL_CACHE)
-      .then((cache) => cache.addAll(APP_SHELL_ASSETS))
-      .then(() => self.skipWaiting())
+      .then((cache) => cache.addAll(CORE_ASSETS))
+      .catch(() => {})
   );
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((k) => k !== SHELL_CACHE && k !== RUNTIME_CACHE)
-            .map((k) => caches.delete(k))
-        )
-      )
+      .then((keys) => Promise.all(
+        keys
+          .filter((k) => k !== SHELL_CACHE && k !== RUNTIME_CACHE)
+          .map((k) => caches.delete(k))
+      ))
       .then(() => self.clients.claim())
   );
 });
@@ -61,55 +49,47 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(req.url);
 
-  // تجاوز طلبات قاعدة البيانات والمصادقة الحية وروابط البث المحمي
-  if (BYPASS_HOSTS.some((h) => url.hostname.includes(h))) return;
-  if (url.pathname.includes("/read")) return;
+  // استثناء طلبات Firebase، المصادقة، والجسور السحابية وبث البودكاست
+  if (
+    url.hostname.includes("googleapis.com") && !url.hostname.includes("fonts.googleapis.com") ||
+    url.hostname.includes("firebase") ||
+    url.hostname.includes("workers.dev") ||
+    url.pathname.includes("/read") ||
+    url.pathname.includes("/podcast/")
+  ) {
+    return;
+  }
 
-  // 1. ملفات محركات القراءة والخطوط ومكتبات Firebase الثابتة: Cache-First
-  const isImmutableCdn =
-    IMMUTABLE_CDN_HOSTS.includes(url.hostname) ||
-    (url.hostname === "www.gstatic.com" && url.pathname.startsWith("/firebasejs/"));
-
-  if (isImmutableCdn) {
+  // 1. ملفات التطبيق الأساسية: الشبكة أولاً للتحديث الفوري ثم الكاش عند انقطاع الإنترنت
+  if (url.origin === self.location.origin) {
     event.respondWith(
-      caches.open(RUNTIME_CACHE).then(async (cache) => {
-        const cached = await cache.match(req);
-        if (cached) return cached;
-        try {
-          const fresh = await fetch(req);
-          if (fresh && (fresh.ok || fresh.type === "opaque")) {
-            cache.put(req, fresh.clone());
+      fetch(req, { cache: "no-store" })
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(SHELL_CACHE).then((c) => c.put(req, copy)).catch(() => {});
           }
-          return fresh;
-        } catch {
-          return cached || Response.error();
-        }
-      })
+          return res;
+        })
+        .catch(() => caches.match(req).then((hit) => hit || caches.match("./index.html")))
     );
     return;
   }
 
-  // 2. ملفات الهيكل الأساسي للتطبيق: Stale-While-Revalidate (إقلاع فوري + تحديث خلفي)
-  if (url.origin === self.location.origin) {
+  // 2. الخطوط ومكتبات PDF/EPUB: الكاش أولاً مع تحديث بالخلفية
+  if (CACHEABLE_CDN_HOSTS.some((h) => url.hostname.includes(h))) {
     event.respondWith(
-      caches.open(SHELL_CACHE).then(async (cache) => {
-        const cached = await cache.match(req);
-        const networkPromise = fetch(req)
-          .then((fresh) => {
-            if (fresh && fresh.ok) {
-              cache.put(req, fresh.clone());
+      caches.match(req).then((cached) => {
+        const netPromise = fetch(req)
+          .then((res) => {
+            if (res && (res.ok || res.type === "opaque")) {
+              const copy = res.clone();
+              caches.open(RUNTIME_CACHE).then((c) => c.put(req, copy)).catch(() => {});
             }
-            return fresh;
+            return res;
           })
-          .catch(() => null);
-
-        if (cached) return cached;
-        const netRes = await networkPromise;
-        if (netRes) return netRes;
-        if (req.mode === "navigate") {
-          return (await cache.match("./index.html")) || Response.error();
-        }
-        return Response.error();
+          .catch(() => cached);
+        return cached || netPromise;
       })
     );
   }
