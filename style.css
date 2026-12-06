@@ -2044,3 +2044,83 @@ body.app-dark .bp-author-link { color: #93c5fd; }
   .podcasts-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
   .dock-btn { width: 44px; height: 42px; }
 }
+/* ==========================================================================
+   15. ترقية v3.5: طبقة النص الرسمية لـ PDF + تحسين التظليل العربي + بوابة الويب
+   ========================================================================== */
+
+.pdf-page-slot {
+  position: relative;
+  margin: 0 auto;
+  overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  opacity: 1;
+  line-height: 1;
+  text-align: initial;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+  pointer-events: auto;
+}
+
+.pdf-text-layer span,
+.pdf-text-layer br {
+  color: transparent !important;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.pdf-text-layer .markedContent {
+  top: 0;
+  height: 0;
+}
+
+.pdf-text-layer ::selection {
+  background: rgba(245, 158, 11, 0.44);
+  color: transparent;
+}
+
+.pdf-text-layer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: -1;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pdf-text-layer .endOfContent.active {
+  top: 0;
+}
+
+/* زر دخول المطور المصغر في بوابة حصر الويب */
+.app-only-dev-btn {
+  margin-top: 10px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  opacity: 0.72;
+  cursor: pointer;
+}
+.app-only-dev-btn:hover {
+  opacity: 1;
+  color: var(--brand);
+}
