@@ -1,13 +1,14 @@
 /* ==========================================================================
-   تطبيق «ص» (saad-app) — المحرك البرمجي الشامل v3.5 (الجزء 1 من 2)
-   - فتح فوري وعمل كامل بدون إنترنت (محركات PDF/EPUB مدمجة محلياً في ./libs/)
-   - تكامل أصلي مع أندرويد (دخول Google بلمسة واحدة + بصمة حقيقية + زر الرجوع)
-   - محرك بودكاست عربي وعالمي مباشر (CapacitorHttp + iTunes API + محلل RSS محلي)
-   - قفل تلقائي لرابط الويب عن الزوار ومنع تحميل فهرس الكتب في المتصفح (للمطور فقط)
+   تطبيق «ص» (saad-app) — المحرك البرمجي الرسمي v3.0.0 (الجزء 1 من 2)
+   - فتح فوري ومحلي 100% (Firebase + الأيقونات + الخطوط + PDF/EPUB محلياً)
+   - تحميل ذكي قابل للاستئناف بنسبة مئوية رقمية (للكتب والبودكاست وتحديث APK)
+   - تجربة بودكاست كاملة (خلفية أصلية + فقاعة دائرية + صفحة الحلقة + تحميل استباقي)
+   - حدود واضحة للزائر + نوافذ تأكيد لكل إجراء + مشاركة الملفات المحلية باسمها
+   - تحديث ذاتي من داخل التطبيق + إشعارات FCM الفورية للمتابعات ولوحة التحكم
    ========================================================================== */
 
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
+  initializeApp,
   getAuth,
   GoogleAuthProvider,
   signInWithCredential,
@@ -15,9 +16,7 @@ import {
   signInWithRedirect,
   getRedirectResult,
   signOut,
-  onAuthStateChanged
-} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
-import {
+  onAuthStateChanged,
   getFirestore,
   collection,
   doc,
@@ -29,16 +28,25 @@ import {
   deleteDoc,
   query,
   where,
+  orderBy,
+  limit,
   serverTimestamp,
   Timestamp,
   increment,
   arrayUnion,
   arrayRemove
-} from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
+} from "./js/firebase-local.js";
+
+import { Vault, getNativePlugin, isNativeApp, warmImageCache } from "./js/vault.js";
+import { SaadDownloader } from "./js/downloader.js";
+import { createPodcastController } from "./js/podcast.js";
+import { mountV3Interface, setInitLoaderStatus } from "./js/ui-v3.js";
 
 /* ==========================================================================
-   1. إعدادات Firebase ومسارات المحركات المحلية والاحتياطية
+   1. الثوابت، رقم الإصدار الرسمي، وإعدادات Firebase
    ========================================================================== */
+
+const APP_VERSION_DEFAULT = { name: "3.0.0", code: 3 };
 
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyDb6xRfUCCyU5fsV-_uKrZF6Xnxsaw7dSg",
@@ -52,7 +60,6 @@ const FIREBASE_CONFIG = {
 
 const DEFAULT_SAAD_BRIDGE_URL = "https://saad-bridge.a1hmedrashad.workers.dev";
 
-// مسارات محلية داخل الـ APK (تعمل بدون إنترنت نهائياً) + بديل سحابي عند الحاجة
 const LOCAL_PDF_LIB_URL = "./libs/pdf.min.js";
 const LOCAL_PDF_WORKER_URL = "./libs/pdf.worker.min.js";
 const LOCAL_JSZIP_LIB_URL = "./libs/jszip.min.js";
@@ -93,9 +100,7 @@ const HIGHLIGHT_FILLS = {
   sky:   "rgba(59, 130, 246, 0.28)"
 };
 
-const WEEK_DAYS_AR = [
-  "السبت", "الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة"
-];
+const WEEK_DAYS_AR = ["السبت", "الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة"];
 
 const LS_KEYS = {
   deviceId: "saad_device_id_v1",
@@ -108,7 +113,9 @@ const LS_KEYS = {
   offlineMode: "saad_offline_mode_v1",
   recentSearches: "saad_recent_searches_v1",
   podcastProgress: "saad_podcast_progress_v1",
-  followedPodcasts: "saad_followed_podcasts_v1"
+  followedPodcasts: "saad_followed_podcasts_v1",
+  notifsCache: "saad_admin_notifs_cache_v3",
+  seenNotifId: "saad_seen_notif_id_v3"
 };
 
 const DEFAULT_PREFS = {
@@ -135,10 +142,11 @@ const auth = getAuth(fbApp);
 const db = getFirestore(fbApp);
 
 /* ==========================================================================
-   2. الحالة المركزية لتطبيق «ص» (State)
+   2. الحالة المركزية (State)
    ========================================================================== */
 
 const state = {
+  appVersion: { ...APP_VERSION_DEFAULT },
   user: null,
   userDoc: null,
   isAdmin: false,
@@ -146,6 +154,7 @@ const state = {
   partners: loadJsonLS(LS_KEYS.partnersCache, []),
   cloudBooks: loadJsonLS(LS_KEYS.booksCache, []),
   authorsCatalog: loadJsonLS(LS_KEYS.authorsCache, []),
+  adminNotifications: loadJsonLS(LS_KEYS.notifsCache, []),
   localBooks: [],
   offlineIds: new Set(),
   offlinePodcastIds: new Set(),
@@ -210,6 +219,8 @@ const state = {
   lastBackTapMs: 0,
   quoteCardPayload: null,
   quoteCardStyle: "royal",
+  updateInfo: null,
+  updateAutoPrompted: false,
 
   reader: {
     open: false,
@@ -230,7 +241,6 @@ const state = {
     currentChapterTitle: "",
     percent: 0,
     locationsReady: false,
-
     pdfDoc: null,
     pdfPage: 1,
     pdfTotal: 1,
@@ -239,7 +249,6 @@ const state = {
     pdfScrollRaf: null,
     pdfRenderedPages: new Set(),
     pdfRenderingSet: new Set(),
-
     pendingSelection: null,
     manualQuoteMode: false,
     sessionPagesTurned: 0,
@@ -249,7 +258,7 @@ const state = {
 };
 
 /* ==========================================================================
-   3. أدوات مساعدة + جسر إضافات الأندرويد الأصلية + الروابط الذكية
+   3. أدوات مساعدة + فحص صلاحية الحساب (الزائر مقابل المستخدم المسجّل)
    ========================================================================== */
 
 const $ = (id) => document.getElementById(id);
@@ -260,11 +269,7 @@ function getNativePlugins() {
 }
 
 function isRunningInNativeApp() {
-  if (window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform()) {
-    return true;
-  }
-  const ua = navigator.userAgent || "";
-  return /SaadNativeApp/i.test(ua);
+  return isNativeApp();
 }
 
 function loadJsonLS(key, fallback) {
@@ -299,18 +304,6 @@ function escapeHtml(val) {
     .replace(/'/g, "&#39;");
 }
 
-function stripHtmlTags(html) {
-  return String(html || "")
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 function normalizeEmail(email) {
   return String(email || "").trim().toLowerCase();
 }
@@ -327,6 +320,13 @@ function normalizeArabic(text) {
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function safeTopicSlug(prefix, raw) {
+  let hash = 0;
+  const str = String(raw || "").trim().toLowerCase();
+  for (let i = 0; i < str.length; i++) hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
+  return `${prefix}_${Math.abs(hash).toString(36)}`;
 }
 
 function fuzzyWordScore(queryWord, targetWord) {
@@ -465,6 +465,19 @@ function showToast(title, msg = "", type = "info", duration = 3500) {
   if (duration > 0) setTimeout(dismiss, duration);
 }
 
+// بوابة حث الزائر على تسجيل الدخول بحساب مجاني للميزات التفاعلية والسحابية
+function requireSignedIn(featureLabel = "هذه الميزة") {
+  if (state.user) return true;
+  askAction(
+    "ميزة لأعضاء «ص»",
+    `سجّل الدخول مجاناً بحساب Google على جهازك للاستفادة من ${featureLabel} وحفظ بياناتك بأمان.`,
+    "تسجيل الدخول الآن",
+    () => triggerGoogleLogin(),
+    "account_circle"
+  );
+  return false;
+}
+
 function compressImageFile(file, maxW = 160, maxH = 160, squareCrop = true, quality = 0.74) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
@@ -475,11 +488,9 @@ function compressImageFile(file, maxW = 160, maxH = 160, squareCrop = true, qual
         const ctx = canvas.getContext("2d");
         if (squareCrop) {
           const size = Math.min(img.width, img.height);
-          const sx = (img.width - size) / 2;
-          const sy = (img.height - size) / 2;
           canvas.width = maxW;
           canvas.height = maxH;
-          ctx.drawImage(img, sx, sy, size, size, 0, 0, maxW, maxH);
+          ctx.drawImage(img, (img.width - size) / 2, (img.height - size) / 2, size, size, 0, 0, maxW, maxH);
         } else {
           const ratio = Math.min(maxW / img.width, maxH / img.height, 1);
           canvas.width = Math.round(img.width * ratio);
@@ -503,8 +514,42 @@ function compressImageFile(file, maxW = 160, maxH = 160, squareCrop = true, qual
   });
 }
 
+async function httpGetJsonDirect(url) {
+  const CapHttp = getNativePlugins().CapacitorHttp;
+  if (isRunningInNativeApp() && CapHttp?.get) {
+    const res = await CapHttp.get({
+      url,
+      headers: { "Accept": "application/json", "User-Agent": "SaadReaderApp/3.0" }
+    });
+    if (res.status >= 200 && res.status < 300) {
+      return typeof res.data === "string" ? JSON.parse(res.data) : res.data;
+    }
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.json();
+}
+
+async function httpGetTextDirect(url) {
+  const CapHttp = getNativePlugins().CapacitorHttp;
+  if (isRunningInNativeApp() && CapHttp?.get) {
+    const res = await CapHttp.get({
+      url,
+      headers: { "Accept": "application/rss+xml, application/xml, text/xml, */*", "User-Agent": "SaadReaderApp/3.0" }
+    });
+    if (res.status >= 200 && res.status < 300) {
+      return typeof res.data === "string" ? res.data : JSON.stringify(res.data);
+    }
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.text();
+}
+
 /* ==========================================================================
-   4. التحميل المحلي لمحركات القراءة (أوفلاين كامل) + الخزنة المحلية (IndexedDB)
+   4. محركات القراءة المحلية (PDF/EPUB) + فهرسة الخزنة + تحديث APK + FCM
    ========================================================================== */
 
 const scriptPromises = {};
@@ -562,67 +607,16 @@ function scheduleBackgroundEngineWarmup() {
     ensurePdfEngine().catch(() => {});
     ensureEpubEngine().catch(() => {});
   };
-  if ("requestIdleCallback" in window) window.requestIdleCallback(run, { timeout: 3000 });
-  else setTimeout(run, 1500);
+  if ("requestIdleCallback" in window) window.requestIdleCallback(run, { timeout: 2500 });
+  else setTimeout(run, 1200);
 }
-
-const VaultDB = (() => {
-  const DB_NAME = "saad_reader_vault_v3";
-  const DB_VER = 2;
-  let dbPromise = null;
-
-  function open() {
-    if (dbPromise) return dbPromise;
-    dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, DB_VER);
-      req.onupgradeneeded = () => {
-        const d = req.result;
-        if (!d.objectStoreNames.contains("localBooks")) d.createObjectStore("localBooks", { keyPath: "id" });
-        if (!d.objectStoreNames.contains("offlineCache")) d.createObjectStore("offlineCache", { keyPath: "id" });
-        if (!d.objectStoreNames.contains("podcastCache")) d.createObjectStore("podcastCache", { keyPath: "id" });
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-    return dbPromise;
-  }
-
-  async function run(storeName, mode, fn) {
-    const d = await open();
-    return new Promise((resolve, reject) => {
-      const tx = d.transaction(storeName, mode);
-      const req = fn(tx.objectStore(storeName));
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-  }
-
-  return {
-    putLocal: (rec) => run("localBooks", "readwrite", (s) => s.put(rec)),
-    getLocal: (id) => run("localBooks", "readonly", (s) => s.get(id)),
-    getAllLocal: () => run("localBooks", "readonly", (s) => s.getAll()),
-    deleteLocal: (id) => run("localBooks", "readwrite", (s) => s.delete(id)),
-
-    putOffline: (rec) => run("offlineCache", "readwrite", (s) => s.put(rec)),
-    getOffline: (id) => run("offlineCache", "readonly", (s) => s.get(id)),
-    getAllOffline: () => run("offlineCache", "readonly", (s) => s.getAll()),
-    deleteOffline: (id) => run("offlineCache", "readwrite", (s) => s.delete(id)),
-    clearOffline: () => run("offlineCache", "readwrite", (s) => s.clear()),
-
-    putPodcast: (rec) => run("podcastCache", "readwrite", (s) => s.put(rec)),
-    getPodcast: (id) => run("podcastCache", "readonly", (s) => s.get(id)),
-    getAllPodcast: () => run("podcastCache", "readonly", (s) => s.getAll()),
-    deletePodcast: (id) => run("podcastCache", "readwrite", (s) => s.delete(id)),
-    clearPodcast: () => run("podcastCache", "readwrite", (s) => s.clear())
-  };
-})();
 
 async function loadVaultIndex() {
   try {
     const [locals, offlines, podOff] = await Promise.all([
-      VaultDB.getAllLocal(),
-      VaultDB.getAllOffline(),
-      VaultDB.getAllPodcast()
+      Vault.getAllLocal(),
+      Vault.getAllOffline(),
+      Vault.getAllPodcast()
     ]);
 
     state.localBooks = (locals || []).map((rec) => ({
@@ -651,8 +645,137 @@ async function loadVaultIndex() {
   }
 }
 
+// مزامنة قنوات الإشعارات الفورية (FCM Topics) لوصول الإشعارات حتى والتطبيق مغلق
+function syncPushTopics() {
+  const push = getNativePlugin("SaadPush");
+  if (!isRunningInNativeApp() || !push?.syncTopics) return;
+  const topics = ["saad_all"];
+  if (getProMembershipInfo().isPro) topics.push("saad_pro");
+  state.followedPartners.forEach((pid) => { if (pid) topics.push(`partner_${pid}`); });
+  state.followedAuthors.forEach((an) => { if (an) topics.push(safeTopicSlug("author", an)); });
+  if (state.myCurriculumId) topics.push(`curr_${state.myCurriculumId}`);
+  push.syncTopics({ topics: Array.from(new Set(topics)) }).catch(() => {});
+}
+
+// فحص التحديث الذاتي للتطبيق (In-App Self-Update) بنسبة مئوية رقمية
+function checkAppUpdateAvailable(manualTrigger = false) {
+  const s = state.appSettings || {};
+  const remoteCode = Number(s.latestVersionCode || 0);
+  const remoteName = String(s.latestVersionName || "").trim();
+  const apkUrl = String(s.appDownloadUrl || "").trim();
+  const hasUpdate = Boolean(apkUrl && remoteCode > state.appVersion.code);
+
+  state.updateInfo = hasUpdate
+    ? {
+        versionCode: remoteCode,
+        versionName: remoteName || `${remoteCode}.0.0`,
+        apkUrl,
+        notes: String(s.releaseNotes || "تحسينات في السرعة والأداء وتجربة القراءة والبودكاست.").trim(),
+        force: Boolean(s.forceUpdate)
+      }
+    : null;
+
+  $("update-badge-dot")?.classList.toggle("hidden", !hasUpdate);
+  if ($("app-version-label")) {
+    $("app-version-label").textContent = hasUpdate
+      ? `الإصدار الحالي ${state.appVersion.name} · متوفر تحديث ${state.updateInfo.versionName}`
+      : `الإصدار الرسمي ${state.appVersion.name} (محدّث)`;
+  }
+
+  if (hasUpdate && (manualTrigger || !state.updateAutoPrompted)) {
+    state.updateAutoPrompted = true;
+    openAppUpdateModal();
+  } else if (manualTrigger && !hasUpdate) {
+    showToast("تطبيق ص محدّث ✓", `أنت تستخدم أحدث إصدار رسمي (${state.appVersion.name}).`, "success", 2800);
+  }
+}
+
+function openAppUpdateModal() {
+  const info = state.updateInfo;
+  if (!info) return;
+  $("upd-ver-title").textContent = `يتوفر تحديث جديد (${info.versionName})`;
+  $("upd-release-notes").textContent = info.notes;
+  $("btn-upd-later")?.classList.toggle("hidden", info.force);
+  $("btn-upd-close-x")?.classList.toggle("hidden", info.force);
+
+  const task = SaadDownloader.getTask("app_update_apk");
+  syncUpdateModalProgress(task);
+  openModal("modal-app-update");
+}
+
+function syncUpdateModalProgress(task) {
+  const progBox = $("upd-progress-box");
+  const pctEl = $("upd-percent-num");
+  const stEl = $("upd-status-text");
+  const startBtn = $("btn-upd-start");
+  if (!progBox || !startBtn) return;
+
+  if (!task || task.status === "cancelled") {
+    progBox.classList.add("hidden");
+    startBtn.innerHTML = `<span class="ms-icon">system_update</span><span>تحديث الآن</span>`;
+    return;
+  }
+
+  progBox.classList.remove("hidden");
+  pctEl.textContent = `${task.percent || 0}%`;
+
+  if (task.status === "downloading") {
+    stEl.textContent = "جاري تحميل حزمة التحديث بأمان...";
+    startBtn.innerHTML = `<span class="ms-icon">pause</span><span>إيقاف مؤقت (${task.percent}%)</span>`;
+  } else if (task.status === "paused") {
+    stEl.textContent = task.error ? `متوقف عند ${task.percent}% — ${task.error}` : `متوقف مؤقتاً عند ${task.percent}%`;
+    startBtn.innerHTML = `<span class="ms-icon">play_arrow</span><span>استئناف (${task.percent}%)</span>`;
+  } else if (task.status === "done") {
+    pctEl.textContent = "100%";
+    stEl.textContent = "اكتمل التحميل ✓ جاهز للتثبيت الآن";
+    startBtn.innerHTML = `<span class="ms-icon">install_mobile</span><span>تثبيت التحديث الآن</span>`;
+  }
+}
+
+async function handleAppUpdateAction() {
+  const info = state.updateInfo;
+  if (!info?.apkUrl) return;
+
+  if (!isRunningInNativeApp()) {
+    openExternalUrl(info.apkUrl);
+    return;
+  }
+
+  const taskId = "app_update_apk";
+  const task = SaadDownloader.getTask(taskId);
+  const relPath = `updates/saad-v${info.versionCode}.apk`;
+
+  if (task?.status === "downloading") {
+    await SaadDownloader.pause(taskId);
+    return;
+  }
+
+  if (task?.status === "done") {
+    await triggerNativeApkInstall(relPath);
+    return;
+  }
+
+  await SaadDownloader.startOrResume({
+    id: taskId,
+    url: info.apkUrl,
+    kind: "apk",
+    relativePath: relPath,
+    meta: info
+  });
+}
+
+async function triggerNativeApkInstall(relativePath) {
+  const native = getNativePlugin("SaadNative");
+  if (!native?.installApk) return;
+  try {
+    await native.installApk({ relativePath });
+  } catch (err) {
+    showToast("إذن التثبيت مطلوب", err.message || "اسمح لتطبيق ص بتثبيت التحديثات من إعدادات الجهاز ثم اضغط تثبيت مجدداً.", "warning", 4600);
+  }
+}
+
 /* ==========================================================================
-   5. الهوية، تأمين رابط الويب للمطور فقط، وحالة عضوية «ص Pro»
+   5. الهوية، بوابة الويب، وحالة عضوية «ص Pro»
    ========================================================================== */
 
 function getProMembershipInfo() {
@@ -689,14 +812,11 @@ function getProMembershipInfo() {
   };
 }
 
-// في المتصفح العام: يغلق التطبيق دائماً على شاشة تحميل الـ APK إلا للمطور المسجّل الدخول
 function checkAppOnlyGate() {
   const overlay = $("app-only-gate-overlay");
   if (!overlay) return false;
 
-  const isNative = isRunningInNativeApp();
-  const locked = !isNative && !state.isAdmin;
-
+  const locked = !isRunningInNativeApp() && !state.isAdmin;
   if (!locked) {
     overlay.classList.add("hidden");
     return false;
@@ -704,19 +824,11 @@ function checkAppOnlyGate() {
 
   const dl = String(state.appSettings?.appDownloadUrl || "").trim();
   const tg = String(state.appSettings?.telegramUrl || state.appSettings?.socialLinks?.telegram || "").trim();
-
   const dlBtn = $("btn-app-only-download");
   const tgBtn = $("btn-app-only-telegram");
-  if (dlBtn) {
-    if (dl) { dlBtn.href = dl; dlBtn.classList.remove("hidden"); }
-    else dlBtn.classList.add("hidden");
-  }
-  if (tgBtn) {
-    if (tg) { tgBtn.href = tg; tgBtn.classList.remove("hidden"); }
-    else tgBtn.classList.add("hidden");
-  }
+  if (dlBtn) { if (dl) { dlBtn.href = dl; dlBtn.classList.remove("hidden"); } else dlBtn.classList.add("hidden"); }
+  if (tgBtn) { if (tg) { tgBtn.href = tg; tgBtn.classList.remove("hidden"); } else tgBtn.classList.add("hidden"); }
 
-  // حقن زر خفي لدخول المطور فقط في أسفل البوابة
   const card = overlay.querySelector(".app-only-card");
   if (card && !$("btn-app-only-dev-login")) {
     const devBtn = document.createElement("button");
@@ -859,7 +971,7 @@ function openLegalModal(kind = "terms") {
     $("legal-modal-title").textContent = `سياسة الخصوصية في تطبيق «${appName}»`;
     $("legal-modal-body").innerHTML = `
       <h4>1. خصوصية ملفات جهازك</h4>
-      <p>لا يتصفح تطبيق «ص» ملفات هاتفك ولا يصل إليها؛ يقتصر الأمر على الكتب التي تختار استيرادها بنفسك فتُحفظ محلياً داخل خزنة التطبيق لقراءتها وتنظيمها بدون إنترنت.</p>
+      <p>لا يتصفح تطبيق «ص» ملفات هاتفك ولا يصل إليها؛ يقتصر الأمر على الكتب التي تختار استيرادها بنفسك فتُحفظ محلياً داخل خزنة التطبيق المعزولة لقراءتها وتنظيمها بدون إنترنت.</p>
       <h4>2. بيانات الحساب</h4>
       <p>نحفظ بيانات حسابك الأساسية عند الدخول بـ Google مع تقدم القراءة والتظليلات والإشارات وتذاكر الدعم لضبط المزامنة وحد الأجهزة.</p>
       <h4>3. قفل البصمة ورمز PIN</h4>
@@ -884,14 +996,11 @@ function checkTermsGate() {
   return accepted;
 }
 
-// البصمة الأصلية للهاتف عبر إضافة SaadBiometric داخل الأندرويد (مع بديل WebAuthn للويب)
 async function registerDeviceBiometric() {
   const nativeBio = getNativePlugins().SaadBiometric;
   if (isRunningInNativeApp() && nativeBio) {
     const avail = await nativeBio.isAvailable();
-    if (!avail?.available) {
-      throw new Error("فعّل البصمة أو قفل الشاشة في إعدادات هاتفك أولاً.");
-    }
+    if (!avail?.available) throw new Error("فعّل البصمة أو قفل الشاشة في إعدادات هاتفك أولاً.");
     const res = await nativeBio.authenticate({
       title: "تفعيل قفل تطبيق ص",
       subtitle: "تحقق ببصمتك أو قفل الشاشة لحماية مكتبتك"
@@ -965,7 +1074,7 @@ function checkBiometricLockGate() {
           checkMultiProfileGate();
         })
         .catch(() => {});
-    }, 220);
+    }, 200);
   }
   return !shouldLock;
 }
@@ -1006,7 +1115,7 @@ function activateSubProfile(profId) {
 }
 
 /* ==========================================================================
-   7. السحابة، الاشتراكات، الصلاحيات، وحد الأجهزة
+   7. السحابة، الاشتراكات، الصلاحيات، الإشعارات، وحد الأجهزة
    ========================================================================== */
 
 function getPartnerById(partnerId) {
@@ -1099,18 +1208,19 @@ async function loadAppSettingsAndCatalog() {
     if (appSnap?.exists()) {
       state.appSettings = appSnap.data();
       saveJsonLS(LS_KEYS.appSettingsCache, state.appSettings);
+      checkAppUpdateAvailable(false);
     }
 
-    // حماية قصوى: لا نجلب الكتب أبداً في المتصفح العام إلا إذا كان المستخدم هو المطور أو داخل التطبيق
     if (!isRunningInNativeApp() && !state.isAdmin) {
       applyAppBranding();
       return;
     }
 
-    const [partnersSnap, booksSnap, authorsSnap] = await Promise.all([
+    const [partnersSnap, booksSnap, authorsSnap, notifsSnap] = await Promise.all([
       getDocs(collection(db, "partners")).catch(() => null),
       getDocs(collection(db, "books")).catch(() => null),
-      getDocs(collection(db, "authors")).catch(() => null)
+      getDocs(collection(db, "authors")).catch(() => null),
+      getDocs(query(collection(db, "notifications"), orderBy("createdAt", "desc"), limit(15))).catch(() => null)
     ]);
 
     if (partnersSnap) {
@@ -1142,6 +1252,22 @@ async function loadAppSettingsAndCatalog() {
       saveJsonLS(LS_KEYS.authorsCache, state.authorsCatalog);
     }
 
+    if (notifsSnap) {
+      state.adminNotifications = notifsSnap.docs.map((d) => ({
+        id: d.id,
+        ...d.data(),
+        createdAtMs: toMs(d.data().createdAt)
+      }));
+      saveJsonLS(LS_KEYS.notifsCache, state.adminNotifications);
+    }
+
+    // تسخين ذاكرة كاش الأغلفة بالخلفية للفتح الفوري على الشبكة الضعيفة
+    warmImageCache([
+      ...state.partners.map((p) => p.logoUrl),
+      ...state.cloudBooks.slice(0, 30).map((b) => b.coverUrl)
+    ]);
+
+    computeFollowedNewReleases();
     applyAppBranding();
   } catch (err) {
     console.warn("Catalog sync warning:", err.message);
@@ -1305,6 +1431,7 @@ async function syncUserCloudData(user) {
 
     verifyExternalPartnerBridges(email);
     computeFollowedNewReleases();
+    syncPushTopics();
     applyAppBranding();
   } catch (err) {
     console.warn("User sync warning:", err.message);
@@ -1354,13 +1481,16 @@ async function verifyExternalPartnerBridges(email) {
   }));
 }
 
+function getRelevantAdminNotifications() {
+  const myTopics = new Set(["saad_all"]);
+  if (getProMembershipInfo().isPro) myTopics.add("saad_pro");
+  state.followedPartners.forEach((pid) => myTopics.add(`partner_${pid}`));
+  state.followedAuthors.forEach((an) => myTopics.add(safeTopicSlug("author", an)));
+  if (state.myCurriculumId) myTopics.add(`curr_${state.myCurriculumId}`);
+  return (state.adminNotifications || []).filter((n) => !n.topic || myTopics.has(n.topic));
+}
+
 function computeFollowedNewReleases() {
-  const hasFollows = state.followedPartners.length > 0 || state.followedAuthors.length > 0;
-  if (!hasFollows) {
-    state.newReleases = [];
-    $("btn-topbar-notifs")?.classList.add("hidden");
-    return;
-  }
   const cutoff = Date.now() - 86400000 * 30;
   const authKeys = new Set(state.followedAuthors.map(normalizeArabic));
   state.newReleases = getGeneralCloudBooks()
@@ -1371,8 +1501,13 @@ function computeFollowedNewReleases() {
     .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
     .slice(0, 15);
 
-  $("btn-topbar-notifs")?.classList.remove("hidden");
-  $("notifs-dot")?.classList.toggle("hidden", state.newReleases.length === 0);
+  const adminNotifs = getRelevantAdminNotifications();
+  const hasAny = state.newReleases.length > 0 || adminNotifs.length > 0;
+  $("btn-topbar-notifs")?.classList.toggle("hidden", !hasAny);
+
+  const latestId = adminNotifs[0]?.id || state.newReleases[0]?.id || "";
+  const seenId = localStorage.getItem(LS_KEYS.seenNotifId) || "";
+  $("notifs-dot")?.classList.toggle("hidden", !latestId || latestId === seenId);
 }
 
 async function persistPrefs() {
@@ -1460,8 +1595,32 @@ async function persistBookProgress(book, data) {
 }
 
 /* ==========================================================================
-   8. الخوارزمية متعددة المحاور والبحث الذكي الشامل
+   8. تهيئة وحدة البودكاست + البحث الذكي والتوصيات
    ========================================================================== */
+
+const PodcastCtrl = createPodcastController({
+  state,
+  $,
+  $$,
+  escapeHtml,
+  formatClock,
+  formatDateAr,
+  formatBytes,
+  getSaadBridgeUrl,
+  isEffectiveOffline,
+  getProMembershipInfo,
+  showToast,
+  askAction,
+  requireSignedIn,
+  shareSmartLink,
+  buildSmartLink,
+  openAudioSleepModal: () => openModal("modal-audio-studio"),
+  httpGetJsonDirect,
+  httpGetTextDirect,
+  loadVaultIndex,
+  saveFollowedPodcasts: () => saveJsonLS(LS_KEYS.followedPodcasts, state.podcasts.followed),
+  savePodcastProgress: () => saveJsonLS(LS_KEYS.podcastProgress, state.podcasts.progress)
+});
 
 function computeTasteProfile() {
   const categoryWeights = {};
@@ -1486,7 +1645,6 @@ function computeTasteProfile() {
 
   state.followedPartners.forEach((pid) => { partnerWeights[pid] = (partnerWeights[pid] || 0) + 4; });
   state.followedAuthors.forEach((an) => { authorWeights[an] = (authorWeights[an] || 0) + 5; });
-
   return { categoryWeights, authorWeights, partnerWeights };
 }
 
@@ -1501,18 +1659,13 @@ function getEngagementScore(book) {
 }
 
 function getTrendingBooks(limitCount = 10) {
-  return getGeneralCloudBooks()
-    .map((b) => ({ book: b, score: getEngagementScore(b) }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limitCount)
-    .map((x) => x.book);
+  return getGeneralCloudBooks().map((b) => ({ book: b, score: getEngagementScore(b) })).sort((a, b) => b.score - a.score).slice(0, limitCount).map((x) => x.book);
 }
 
 function getRecommendedBooks(limitCount = 10) {
   const taste = computeTasteProfile();
-  const candidates = getGeneralCloudBooks().filter((b) => state.myLibrary[b.id]?.status !== "finished");
-
-  return candidates
+  return getGeneralCloudBooks()
+    .filter((b) => state.myLibrary[b.id]?.status !== "finished")
     .map((b) => {
       let score = getEngagementScore(b) * 0.45;
       if (b.category && taste.categoryWeights[b.category]) score += taste.categoryWeights[b.category] * 3.2;
@@ -1531,9 +1684,7 @@ function getRisingNewBooks(limitCount = 10) {
   return getGeneralCloudBooks()
     .map((b) => {
       const ageDays = Math.max(1, (now - (b.createdAtMs || (now - 86400000 * 60))) / 86400000);
-      const freshness = Math.max(0, 45 - ageDays) * 0.6;
-      const momentum = getEngagementScore(b) / Math.pow(ageDays + 2, 0.35);
-      return { book: b, score: freshness + momentum };
+      return { book: b, score: Math.max(0, 45 - ageDays) * 0.6 + getEngagementScore(b) / Math.pow(ageDays + 2, 0.35) };
     })
     .sort((a, b) => b.score - a.score)
     .slice(0, limitCount)
@@ -1571,53 +1722,24 @@ function renderSmartSearchSuggestions() {
   let html = "";
 
   if (state.recentSearches.length) {
-    html += `
-      <div class="sug-group">
-        <h4>عمليات بحثك الأخيرة</h4>
-        <div class="sug-chips">
-          ${state.recentSearches.slice(0, 6).map((q) => `<button type="button" class="pill-chip" data-smart-q="${escapeHtml(q)}">${escapeHtml(q)}</button>`).join("")}
-        </div>
-      </div>`;
+    html += `<div class="sug-group"><h4>عمليات بحثك الأخيرة</h4><div class="sug-chips">${state.recentSearches.slice(0, 6).map((q) => `<button type="button" class="pill-chip" data-smart-q="${escapeHtml(q)}">${escapeHtml(q)}</button>`).join("")}</div></div>`;
   }
 
   const taste = computeTasteProfile();
   const topCats = Object.entries(taste.categoryWeights).sort((a, b) => b[1] - a[1]).slice(0, 4).map((x) => x[0]);
   const topAuthors = Object.entries(taste.authorWeights).sort((a, b) => b[1] - a[1]).slice(0, 4).map((x) => x[0]);
-  const fallbackCats = !topCats.length && !off
-    ? Array.from(new Set(getGeneralCloudBooks().map((b) => b.category).filter(Boolean))).slice(0, 5)
-    : topCats;
+  const fallbackCats = !topCats.length && !off ? Array.from(new Set(getGeneralCloudBooks().map((b) => b.category).filter(Boolean))).slice(0, 5) : topCats;
 
   if (fallbackCats.length || topAuthors.length) {
-    html += `
-      <div class="sug-group">
-        <h4>مقترحات تفهم ذائقتك</h4>
-        <div class="sug-chips">
-          ${[...topAuthors, ...fallbackCats].map((term) => `<button type="button" class="pill-chip" data-smart-q="${escapeHtml(term)}">${escapeHtml(term)}</button>`).join("")}
-        </div>
-      </div>`;
+    html += `<div class="sug-group"><h4>مقترحات تفهم ذائقتك</h4><div class="sug-chips">${[...topAuthors, ...fallbackCats].map((term) => `<button type="button" class="pill-chip" data-smart-q="${escapeHtml(term)}">${escapeHtml(term)}</button>`).join("")}</div></div>`;
   }
 
-  const recentOpen = Object.values(state.progressMap || {})
-    .filter((p) => !p.isCurriculum && findBookById(p.bookId))
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-    .slice(0, 3);
-
+  const recentOpen = Object.values(state.progressMap || {}).filter((p) => !p.isCurriculum && findBookById(p.bookId)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 3);
   if (recentOpen.length) {
-    html += `
-      <div class="sug-group">
-        <h4>أكمل من حيث توقفت</h4>
-        ${recentOpen.map((p) => {
-          const b = findBookById(p.bookId);
-          return `
-            <button type="button" class="search-res-item" data-open-book-page="${escapeHtml(b.id)}">
-              ${b.coverUrl ? `<img src="${escapeHtml(b.coverUrl)}" class="search-res-thumb" alt="">` : `<div class="search-res-thumb">${escapeHtml((b.title || "ص").slice(0, 1))}</div>`}
-              <div style="flex:1;min-width:0;">
-                <strong class="safe-text" style="display:block;font-size:0.85rem;">${escapeHtml(b.title)}</strong>
-                <span class="field-hint">${p.percent || 0}% · ${escapeHtml(b.authorName || "")}</span>
-              </div>
-            </button>`;
-        }).join("")}
-      </div>`;
+    html += `<div class="sug-group"><h4>أكمل من حيث توقفت</h4>${recentOpen.map((p) => {
+      const b = findBookById(p.bookId);
+      return `<button type="button" class="search-res-item" data-open-book-page="${escapeHtml(b.id)}">${b.coverUrl ? `<img src="${escapeHtml(b.coverUrl)}" class="search-res-thumb" alt="">` : `<div class="search-res-thumb">${escapeHtml((b.title || "ص").slice(0, 1))}</div>`}<div style="flex:1;min-width:0;"><strong class="safe-text" style="display:block;font-size:0.85rem;">${escapeHtml(b.title)}</strong><span class="field-hint">${p.percent || 0}% · ${escapeHtml(b.authorName || "")}</span></div></button>`;
+    }).join("")}</div>`;
   }
 
   wrap.innerHTML = html || `<p class="field-hint" style="text-align:center;padding:18px;">ابحث عن كتاب، مؤلف، مكتبة، أو جملة من اقتباساتك.</p>`;
@@ -1641,7 +1763,6 @@ function runSmartSearch(rawQuery) {
   const qWords = qNorm.split(" ").filter(Boolean);
   const taste = computeTasteProfile();
   const off = isEffectiveOffline();
-
   const pool = off
     ? [...state.localBooks, ...getGeneralCloudBooks().filter((b) => state.offlineIds.has(b.id))]
     : [...state.localBooks, ...getGeneralCloudBooks()];
@@ -1651,7 +1772,6 @@ function runSmartSearch(rawQuery) {
     const authorWords = normalizeArabic(b.authorName).split(" ");
     const catWords = normalizeArabic(b.category).split(" ");
     const sumNorm = normalizeArabic(b.summary);
-
     let score = 0;
     for (const qw of qWords) {
       let best = 0;
@@ -1675,65 +1795,21 @@ function runSmartSearch(rawQuery) {
 
   let html = "";
   matchedAuthors.forEach((a) => {
-    html += `
-      <button type="button" class="search-res-item" data-open-author="${escapeHtml(a.name)}">
-        <div class="search-res-thumb" style="border-radius:50%;overflow:hidden;">
-          ${a.photoUrl ? `<img src="${escapeHtml(a.photoUrl)}" style="width:100%;height:100%;object-fit:cover;" alt="">` : `<span class="ms-icon">history_edu</span>`}
-        </div>
-        <div style="flex:1;min-width:0;">
-          <strong class="safe-text" style="display:block;font-size:0.86rem;">${escapeHtml(a.name)}</strong>
-          <span class="field-hint">صفحة مؤلف</span>
-        </div>
-      </button>`;
+    html += `<button type="button" class="search-res-item" data-open-author="${escapeHtml(a.name)}"><div class="search-res-thumb" style="border-radius:50%;overflow:hidden;">${a.photoUrl ? `<img src="${escapeHtml(a.photoUrl)}" style="width:100%;height:100%;object-fit:cover;" alt="">` : `<span class="ms-icon">history_edu</span>`}</div><div style="flex:1;min-width:0;"><strong class="safe-text" style="display:block;font-size:0.86rem;">${escapeHtml(a.name)}</strong><span class="field-hint">صفحة مؤلف</span></div></button>`;
   });
-
   matchedProviders.forEach((p) => {
-    html += `
-      <button type="button" class="search-res-item" data-open-provider="${escapeHtml(p.id)}">
-        <div class="search-res-thumb" style="border-radius:50%;overflow:hidden;">
-          ${p.logoUrl ? `<img src="${escapeHtml(p.logoUrl)}" style="width:100%;height:100%;object-fit:cover;" alt="">` : escapeHtml((p.name || "ص").slice(0, 1))}
-        </div>
-        <div style="flex:1;min-width:0;">
-          <strong class="safe-text" style="display:block;font-size:0.86rem;">${escapeHtml(p.name)}</strong>
-          <span class="field-hint">${p.isSaadOwned ? "كتب ص" : "مكتبة رقمية"}</span>
-        </div>
-      </button>`;
+    html += `<button type="button" class="search-res-item" data-open-provider="${escapeHtml(p.id)}"><div class="search-res-thumb" style="border-radius:50%;overflow:hidden;">${p.logoUrl ? `<img src="${escapeHtml(p.logoUrl)}" style="width:100%;height:100%;object-fit:cover;" alt="">` : escapeHtml((p.name || "ص").slice(0, 1))}</div><div style="flex:1;min-width:0;"><strong class="safe-text" style="display:block;font-size:0.86rem;">${escapeHtml(p.name)}</strong><span class="field-hint">${p.isSaadOwned ? "كتب ص" : "مكتبة رقمية"}</span></div></button>`;
   });
-
   scoredBooks.forEach(({ book: b }) => {
     const partner = getPartnerById(b.partnerId);
     const badge = b.isLocal ? "جهازك" : (b.freeRead ? "مجاني" : (canReadBook(b) ? "Pro ✓" : "Pro"));
-    html += `
-      <button type="button" class="search-res-item" data-open-book-page="${escapeHtml(b.id)}">
-        ${b.coverUrl ? `<img src="${escapeHtml(b.coverUrl)}" class="search-res-thumb" alt="">` : `<div class="search-res-thumb">${escapeHtml((b.title || "ص").slice(0, 1))}</div>`}
-        <div style="flex:1;min-width:0;">
-          <strong class="safe-text" style="display:block;font-size:0.86rem;">${escapeHtml(b.title)}</strong>
-          <span class="field-hint">${escapeHtml(b.authorName || partner?.name || "")}${b.avgRating ? ` · ★ ${Number(b.avgRating).toFixed(1)}` : ""}</span>
-        </div>
-        <span class="pill-tag ${badge.includes("Pro") ? "pill-pro" : "pill-neutral"}">${escapeHtml(badge)}</span>
-      </button>`;
+    html += `<button type="button" class="search-res-item" data-open-book-page="${escapeHtml(b.id)}">${b.coverUrl ? `<img src="${escapeHtml(b.coverUrl)}" class="search-res-thumb" alt="">` : `<div class="search-res-thumb">${escapeHtml((b.title || "ص").slice(0, 1))}</div>`}<div style="flex:1;min-width:0;"><strong class="safe-text" style="display:block;font-size:0.86rem;">${escapeHtml(b.title)}</strong><span class="field-hint">${escapeHtml(b.authorName || partner?.name || "")}${b.avgRating ? ` · ★ ${Number(b.avgRating).toFixed(1)}` : ""}</span></div><span class="pill-tag ${badge.includes("Pro") ? "pill-pro" : "pill-neutral"}">${escapeHtml(badge)}</span></button>`;
   });
-
   matchedHighlights.forEach((h) => {
-    html += `
-      <button type="button" class="search-res-item" data-jump-hl="${escapeHtml(h.id)}">
-        <span class="ms-icon" style="color:var(--accent);">format_quote</span>
-        <div style="flex:1;min-width:0;">
-          <strong class="safe-text" style="display:block;font-size:0.81rem;">«${escapeHtml(h.text.slice(0, 88))}»</strong>
-          <span class="field-hint">${escapeHtml(h.bookTitle || "")}</span>
-        </div>
-      </button>`;
+    html += `<button type="button" class="search-res-item" data-jump-hl="${escapeHtml(h.id)}"><span class="ms-icon" style="color:var(--accent);">format_quote</span><div style="flex:1;min-width:0;"><strong class="safe-text" style="display:block;font-size:0.81rem;">«${escapeHtml(h.text.slice(0, 88))}»</strong><span class="field-hint">${escapeHtml(h.bookTitle || "")}</span></div></button>`;
   });
-
   if (!off && rawQuery.trim().length >= 2) {
-    html += `
-      <button type="button" class="search-res-item" data-search-in-podcasts="${escapeHtml(rawQuery.trim())}">
-        <span class="ms-icon" style="color:var(--brand);">podcasts</span>
-        <div style="flex:1;min-width:0;">
-          <strong style="display:block;font-size:0.85rem;">البحث عن «${escapeHtml(rawQuery.trim())}» في البودكاست العالمي والعربي</strong>
-          <span class="field-hint">انتقال فوري إلى عالم البودكاست</span>
-        </div>
-      </button>`;
+    html += `<button type="button" class="search-res-item" data-search-in-podcasts="${escapeHtml(rawQuery.trim())}"><span class="ms-icon" style="color:var(--brand);">podcasts</span><div style="flex:1;min-width:0;"><strong style="display:block;font-size:0.85rem;">البحث عن «${escapeHtml(rawQuery.trim())}» في البودكاست</strong><span class="field-hint">انتقال فوري إلى عالم البودكاست</span></div></button>`;
   }
 
   resEl.innerHTML = html || `<p class="field-hint" style="text-align:center;padding:18px;">لا توجد نتائج مطابقة لـ «${escapeHtml(rawQuery)}».</p>`;
@@ -1747,484 +1823,7 @@ function recordSearchQuery(q) {
 }
 
 /* ==========================================================================
-   9. عالم البودكاست المباشر (CapacitorHttp + iTunes API + محلل RSS محلي)
-   ========================================================================== */
-
-async function httpGetJsonDirect(url) {
-  const CapHttp = getNativePlugins().CapacitorHttp;
-  if (isRunningInNativeApp() && CapHttp?.get) {
-    const res = await CapHttp.get({
-      url,
-      headers: { "Accept": "application/json", "User-Agent": "SaadReaderApp/3.5" }
-    });
-    if (res.status >= 200 && res.status < 300) {
-      return typeof res.data === "string" ? JSON.parse(res.data) : res.data;
-    }
-    throw new Error(`HTTP ${res.status}`);
-  }
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return await res.json();
-}
-
-async function httpGetTextDirect(url) {
-  const CapHttp = getNativePlugins().CapacitorHttp;
-  if (isRunningInNativeApp() && CapHttp?.get) {
-    const res = await CapHttp.get({
-      url,
-      headers: { "Accept": "application/rss+xml, application/xml, text/xml, */*", "User-Agent": "SaadReaderApp/3.5" }
-    });
-    if (res.status >= 200 && res.status < 300) {
-      return typeof res.data === "string" ? res.data : JSON.stringify(res.data);
-    }
-    throw new Error(`HTTP ${res.status}`);
-  }
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return await res.text();
-}
-
-function mapItunesPodcasts(items) {
-  const seen = new Set();
-  const out = [];
-  for (const item of items || []) {
-    if (!item?.feedUrl) continue;
-    const id = String(item.collectionId || item.trackId || item.feedUrl);
-    if (seen.has(id)) continue;
-    seen.add(id);
-    out.push({
-      id,
-      title: item.collectionName || item.trackName || "بودكاست",
-      author: item.artistName || "",
-      artwork: item.artworkUrl600 || item.artworkUrl100 || "",
-      feedUrl: item.feedUrl,
-      genre: item.primaryGenreName || ""
-    });
-  }
-  return out;
-}
-
-function parseRssXmlToPodcast(xmlStr, fallbackShow) {
-  const docXml = new DOMParser().parseFromString(xmlStr, "text/xml");
-  const channel = docXml.querySelector("channel");
-  if (!channel) throw new Error("تنسيق خلاصة RSS غير مدعوم.");
-
-  const chTitle = channel.querySelector("title")?.textContent?.trim() || fallbackShow?.title || "بودكاست";
-  const chDesc = stripHtmlTags(channel.querySelector("description")?.textContent || "");
-  const itunesImgEl = channel.getElementsByTagName("itunes:image")[0];
-  const chImage = itunesImgEl?.getAttribute("href") || channel.querySelector("image > url")?.textContent?.trim() || fallbackShow?.artwork || "";
-
-  const items = Array.from(channel.querySelectorAll("item")).slice(0, 60);
-  const episodes = [];
-
-  items.forEach((item, idx) => {
-    const enc = item.querySelector("enclosure");
-    const audioUrl = enc?.getAttribute("url") || "";
-    if (!audioUrl) return;
-
-    const title = item.querySelector("title")?.textContent?.trim() || `الحلقة ${idx + 1}`;
-    const rawDesc = item.querySelector("description")?.textContent || item.getElementsByTagName("itunes:summary")[0]?.textContent || "";
-    const pubDate = item.querySelector("pubDate")?.textContent?.trim() || "";
-    const durRaw = item.getElementsByTagName("itunes:duration")[0]?.textContent?.trim() || "";
-    const epImg = item.getElementsByTagName("itunes:image")[0]?.getAttribute("href") || chImage;
-    const guid = item.querySelector("guid")?.textContent?.trim() || audioUrl;
-
-    let duration = durRaw;
-    if (/^\d+$/.test(durRaw)) duration = formatClock(Number(durRaw));
-
-    episodes.push({
-      id: `ep_${btoa(unescape(encodeURIComponent(guid))).replace(/[^a-zA-Z0-9]/g, "").slice(0, 26)}`,
-      title,
-      description: stripHtmlTags(rawDesc).slice(0, 260),
-      audioUrl,
-      pubDate,
-      duration,
-      podcastId: fallbackShow?.id || "",
-      podcastTitle: chTitle,
-      image: epImg || chImage
-    });
-  });
-
-  return { podcast: { title: chTitle, description: chDesc, image: chImage }, episodes };
-}
-
-const PodcastPlayer = (() => {
-  const audio = new Audio();
-  audio.preload = "metadata";
-  let lastSavedSec = 0;
-
-  function updateMediaSession(ep) {
-    if (!("mediaSession" in navigator) || !ep) return;
-    try {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: ep.title || "بودكاست ص",
-        artist: ep.podcastTitle || "منصة ص",
-        artwork: ep.image ? [{ src: ep.image, sizes: "512x512", type: "image/jpeg" }] : []
-      });
-      navigator.mediaSession.setActionHandler("play", () => audio.play().catch(() => {}));
-      navigator.mediaSession.setActionHandler("pause", () => audio.pause());
-      navigator.mediaSession.setActionHandler("seekbackward", () => seekBy(-15));
-      navigator.mediaSession.setActionHandler("seekforward", () => seekBy(30));
-    } catch { /* ignore */ }
-  }
-
-  function syncMiniPlayerUI() {
-    const ep = state.podcasts.currentEpisode;
-    const bar = $("podcast-mini-player");
-    if (!bar) return;
-    if (!ep) { bar.classList.add("hidden"); return; }
-    bar.classList.remove("hidden");
-    $("pmp-art").src = ep.image || "";
-    $("pmp-title").textContent = ep.title || "";
-    $("pmp-play-icon").textContent = audio.paused ? "play_arrow" : "pause";
-    $("btn-pmp-speed").textContent = `${state.podcasts.speed}x`;
-  }
-
-  function seekBy(deltaSec) {
-    if (!Number.isFinite(audio.currentTime)) return;
-    audio.currentTime = Math.max(0, Math.min(audio.duration || audio.currentTime + deltaSec, audio.currentTime + deltaSec));
-  }
-
-  async function playEpisode(ep) {
-    if (!ep) return;
-    state.podcasts.currentEpisode = ep;
-
-    let srcUrl = ep.audioUrl;
-    const cached = await VaultDB.getPodcast(ep.id).catch(() => null);
-    if (cached?.blob) srcUrl = URL.createObjectURL(cached.blob);
-
-    audio.src = srcUrl;
-    audio.playbackRate = state.podcasts.speed || 1;
-
-    const savedSec = Number(state.podcasts.progress[ep.id]?.sec || 0);
-    audio.onloadedmetadata = () => {
-      if (savedSec > 5 && Number.isFinite(audio.duration) && savedSec < audio.duration - 15) {
-        audio.currentTime = savedSec;
-      }
-    };
-
-    audio.onerror = () => {
-      if (!audio.src.includes("/podcast/audio") && ep.audioUrl) {
-        audio.src = `${getSaadBridgeUrl()}/podcast/audio?url=${encodeURIComponent(ep.audioUrl)}`;
-        audio.play().catch(() => {});
-      }
-    };
-
-    try { await audio.play(); } catch { /* ignore */ }
-    updateMediaSession(ep);
-    syncMiniPlayerUI();
-  }
-
-  audio.addEventListener("timeupdate", () => {
-    const ep = state.podcasts.currentEpisode;
-    if (!ep || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
-    $("pmp-time").textContent = `${formatClock(audio.currentTime)} / ${formatClock(audio.duration)}`;
-    $("pmp-seek").value = Math.round((audio.currentTime / audio.duration) * 100);
-
-    const curSec = Math.floor(audio.currentTime);
-    if (Math.abs(curSec - lastSavedSec) >= 5) {
-      lastSavedSec = curSec;
-      state.podcasts.progress[ep.id] = { sec: curSec, dur: Math.floor(audio.duration), updatedAt: Date.now() };
-      saveJsonLS(LS_KEYS.podcastProgress, state.podcasts.progress);
-    }
-  });
-
-  audio.addEventListener("play", syncMiniPlayerUI);
-  audio.addEventListener("pause", syncMiniPlayerUI);
-
-  return {
-    playEpisode,
-    togglePlay: () => { if (audio.paused) audio.play().catch(() => {}); else audio.pause(); },
-    pause: () => audio.pause(),
-    seekBy,
-    seekPct: (pct) => { if (Number.isFinite(audio.duration)) audio.currentTime = (Number(pct) / 100) * audio.duration; },
-    cycleSpeed: () => {
-      const isPro = getProMembershipInfo().isPro;
-      const speeds = isPro ? [1, 1.25, 1.5, 1.75, 2] : [1, 1.25, 1.5];
-      const idx = speeds.indexOf(state.podcasts.speed);
-      state.podcasts.speed = speeds[(idx + 1) % speeds.length];
-      audio.playbackRate = state.podcasts.speed;
-      syncMiniPlayerUI();
-      if (!isPro && state.podcasts.speed === 1.5) {
-        showToast("سرعات 1.75x و 2x متاحة لمشتركي ص Pro", "", "info", 2200);
-      }
-    },
-    close: () => {
-      audio.pause();
-      audio.removeAttribute("src");
-      state.podcasts.currentEpisode = null;
-      syncMiniPlayerUI();
-    }
-  };
-})();
-
-async function loadPodcastCatalog(category = "arabic") {
-  if (isEffectiveOffline()) return renderPodcastsView();
-  const targetKey = category === "global" ? "globalList" : "arabicList";
-  if (state.podcasts[targetKey].length > 0) return renderPodcastsView();
-
-  $("podcasts-loading")?.classList.remove("hidden");
-  $("podcasts-grid")?.classList.add("hidden");
-  try {
-    const itunesUrl = category === "global"
-      ? "https://itunes.apple.com/search?media=podcast&term=podcast&country=US&limit=30"
-      : "https://itunes.apple.com/search?media=podcast&term=%D8%A8%D9%88%D8%AF%D9%83%D8%A7%D8%B3%D8%AA&country=SA&limit=32";
-
-    let list = [];
-    try {
-      const data = await httpGetJsonDirect(itunesUrl);
-      list = mapItunesPodcasts(data?.results || []);
-    } catch {
-      const res = await fetch(`${getSaadBridgeUrl()}/podcast/top?category=${encodeURIComponent(category)}`);
-      const data = await res.json();
-      if (data?.ok && Array.isArray(data.results)) list = data.results;
-    }
-    state.podcasts[targetKey] = list;
-  } catch (err) {
-    showToast("تعذّر جلب البودكاست", "تأكد من اتصالك بالإنترنت ثم حاول مجدداً.", "warning");
-  } finally {
-    $("podcasts-loading")?.classList.add("hidden");
-    $("podcasts-grid")?.classList.remove("hidden");
-    renderPodcastsView();
-  }
-}
-
-async function searchPodcasts(term) {
-  const q = String(term || "").trim();
-  if (!q) return;
-  if (isEffectiveOffline()) return showToast("أنت في وضع الأوفلاين", "يمكنك الاستماع للحلقات المنزّلة في تبويب التنزيلات.", "info");
-
-  state.podcasts.activeTab = "search";
-  $("pod-tab-search-pill")?.classList.remove("hidden");
-  $("podcasts-loading")?.classList.remove("hidden");
-  $("podcasts-grid")?.classList.add("hidden");
-  $("podcast-detail-panel")?.classList.add("hidden");
-  $("podcasts-home-panel")?.classList.remove("hidden");
-
-  try {
-    const itunesUrl = `https://itunes.apple.com/search?media=podcast&term=${encodeURIComponent(q)}&limit=30`;
-    let list = [];
-    try {
-      const data = await httpGetJsonDirect(itunesUrl);
-      list = mapItunesPodcasts(data?.results || []);
-    } catch {
-      const res = await fetch(`${getSaadBridgeUrl()}/podcast/search?q=${encodeURIComponent(q)}&limit=28`);
-      const data = await res.json();
-      if (data?.ok && Array.isArray(data.results)) list = data.results;
-    }
-    state.podcasts.searchList = list;
-  } catch (err) {
-    showToast("تعذّر البحث في البودكاست", err.message, "error");
-  } finally {
-    $("podcasts-loading")?.classList.add("hidden");
-    $("podcasts-grid")?.classList.remove("hidden");
-    renderPodcastsView();
-  }
-}
-
-async function openPodcastShow(showObj) {
-  if (!showObj?.feedUrl) return;
-  state.podcasts.activeShow = showObj;
-  state.podcasts.activeEpisodes = [];
-
-  $("podcasts-home-panel")?.classList.add("hidden");
-  $("podcast-detail-panel")?.classList.remove("hidden");
-  $("pod-detail-title").textContent = showObj.title || "بودكاست";
-  $("pod-detail-author").textContent = showObj.author || "";
-  $("pod-detail-desc").textContent = "جاري تحميل أحدث الحلقات...";
-  $("pod-detail-art").innerHTML = showObj.artwork ? `<img src="${escapeHtml(showObj.artwork)}" alt="">` : "";
-  $("pod-episodes-list").innerHTML = `<div class="empty-state"><div class="loader-ring" style="margin:0 auto;"></div></div>`;
-  syncPodcastFollowBtn();
-
-  try {
-    let parsed = null;
-    try {
-      const xmlText = await httpGetTextDirect(showObj.feedUrl);
-      parsed = parseRssXmlToPodcast(xmlText, showObj);
-    } catch {
-      const res = await fetch(`${getSaadBridgeUrl()}/podcast/feed?url=${encodeURIComponent(showObj.feedUrl)}`);
-      const data = await res.json();
-      if (!data?.ok) throw new Error(data?.error || "تعذّر قراءة خلاصة البودكاست.");
-      parsed = {
-        podcast: data.podcast || {},
-        episodes: (data.episodes || []).map((ep) => ({
-          ...ep,
-          podcastId: showObj.id,
-          podcastTitle: showObj.title || data.podcast?.title || "",
-          image: ep.image || showObj.artwork || data.podcast?.image || ""
-        }))
-      };
-    }
-
-    $("pod-detail-desc").textContent = parsed.podcast?.description || "لا يوجد وصف مضاف لهذا البرنامج.";
-    state.podcasts.activeEpisodes = parsed.episodes || [];
-    renderPodcastEpisodes();
-  } catch (err) {
-    $("pod-episodes-list").innerHTML = `<div class="empty-state"><p class="empty-state-title">تعذّر تحميل الحلقات</p><p class="empty-state-desc">${escapeHtml(err.message)}</p></div>`;
-  }
-}
-
-function syncPodcastFollowBtn() {
-  const show = state.podcasts.activeShow;
-  const btn = $("btn-pod-follow");
-  if (!show || !btn) return;
-  const isF = state.podcasts.followed.some((p) => p.id === show.id);
-  btn.className = `btn ${isF ? "btn-soft" : "btn-primary"} btn-sm`;
-  btn.innerHTML = `<span class="ms-icon">${isF ? "notifications_active" : "notifications_none"}</span><span>${isF ? "متابَع ✓" : "متابعة البرنامج"}</span>`;
-}
-
-function toggleFollowPodcast(show) {
-  if (!show?.id) return;
-  const exists = state.podcasts.followed.some((p) => p.id === show.id);
-  if (exists) state.podcasts.followed = state.podcasts.followed.filter((p) => p.id !== show.id);
-  else state.podcasts.followed.unshift({ id: show.id, title: show.title, author: show.author, artwork: show.artwork, feedUrl: show.feedUrl });
-  saveJsonLS(LS_KEYS.followedPodcasts, state.podcasts.followed);
-  syncPodcastFollowBtn();
-  showToast(exists ? "أُلغيت متابعة البرنامج" : "تمت المتابعة ✓", "", "success", 2000);
-}
-
-async function downloadPodcastEpisode(ep) {
-  const isPro = getProMembershipInfo().isPro;
-  if (!isPro && state.offlinePodcastIds.size >= 1) {
-    return showToast("ميزة ص Pro", "الحساب المجاني يتيح تنزيل حلقة واحدة أوفلاين — فعّل اشتراك Pro للتنزيل غير المحدود.", "warning", 4200);
-  }
-
-  showToast("جاري تنزيل الحلقة...", ep.title, "info", 2600);
-  try {
-    let blob = null;
-    try {
-      const res = await fetch(ep.audioUrl);
-      if (res.ok) blob = await res.blob();
-    } catch { /* fallback to bridge */ }
-
-    if (!blob) {
-      const proxyUrl = `${getSaadBridgeUrl()}/podcast/audio?url=${encodeURIComponent(ep.audioUrl)}`;
-      const res = await fetch(proxyUrl);
-      if (!res.ok) throw new Error(`فشل التنزيل (${res.status})`);
-      blob = await res.blob();
-    }
-
-    await VaultDB.putPodcast({
-      id: ep.id,
-      title: ep.title,
-      podcastTitle: ep.podcastTitle || "",
-      image: ep.image || "",
-      audioUrl: ep.audioUrl,
-      duration: ep.duration || "",
-      size: blob.size,
-      downloadedAt: Date.now(),
-      blob
-    });
-    await loadVaultIndex();
-    renderPodcastEpisodes();
-    renderPodcastDownloads();
-    showToast("تم تنزيل الحلقة للأوفلاين ✓", ep.title, "success");
-  } catch (err) {
-    showToast("تعذّر التنزيل", err.message, "error");
-  }
-}
-
-function renderPodcastEpisodes() {
-  const listEl = $("pod-episodes-list");
-  if (!listEl) return;
-  const eps = state.podcasts.activeEpisodes || [];
-  if (!eps.length) {
-    listEl.innerHTML = `<div class="empty-state"><p class="empty-state-title">لا توجد حلقات متاحة حالياً</p></div>`;
-    return;
-  }
-
-  listEl.innerHTML = eps.map((ep, idx) => {
-    const downloaded = state.offlinePodcastIds.has(ep.id);
-    const prog = state.podcasts.progress[ep.id];
-    const progText = prog?.sec > 10 ? `استمعت حتى ${formatClock(prog.sec)}` : "";
-    return `
-      <article class="episode-card glass-panel">
-        <div class="episode-head">
-          <h4 class="safe-text">${escapeHtml(ep.title)}</h4>
-          ${ep.duration ? `<span class="pill-tag pill-neutral" dir="ltr">${escapeHtml(ep.duration)}</span>` : ""}
-        </div>
-        ${ep.description ? `<p class="episode-desc safe-text">${escapeHtml(ep.description)}</p>` : ""}
-        <div class="episode-foot">
-          <span class="field-hint">${escapeHtml(progText || (ep.pubDate ? formatDateAr(ep.pubDate) : ""))}</span>
-          <div class="inline-actions">
-            <button type="button" class="btn btn-primary btn-xs" data-play-pod-idx="${idx}">
-              <span class="ms-icon">play_arrow</span><span>استماع</span>
-            </button>
-            <button type="button" class="btn ${downloaded ? "btn-soft" : "btn-ghost"} btn-xs" data-dl-pod-idx="${idx}">
-              <span class="ms-icon">${downloaded ? "offline_pin" : "download"}</span>
-              <span>${downloaded ? "منزّلة ✓" : "تنزيل"}</span>
-            </button>
-          </div>
-        </div>
-      </article>`;
-  }).join("");
-}
-
-async function renderPodcastDownloads() {
-  const listEl = $("podcasts-downloads-list");
-  if (!listEl) return;
-  const items = await VaultDB.getAllPodcast().catch(() => []);
-  if (!items.length) {
-    listEl.innerHTML = `<div class="empty-state"><p class="empty-state-title">لا توجد حلقات منزّلة بدون إنترنت</p><p class="empty-state-desc">نزّل أي حلقة للاستماع إليها لاحقاً بدون اتصال.</p></div>`;
-    return;
-  }
-
-  listEl.innerHTML = items.sort((a, b) => (b.downloadedAt || 0) - (a.downloadedAt || 0)).map((ep) => `
-    <article class="episode-card glass-panel">
-      <div class="episode-head">
-        <h4 class="safe-text">${escapeHtml(ep.title)}</h4>
-        <span class="pill-tag pill-accent">${escapeHtml(formatBytes(ep.size))}</span>
-      </div>
-      <div class="episode-foot">
-        <span class="field-hint">${escapeHtml(ep.podcastTitle || "")}</span>
-        <div class="inline-actions">
-          <button type="button" class="btn btn-primary btn-xs" data-play-offline-pod="${escapeHtml(ep.id)}">
-            <span class="ms-icon">play_arrow</span><span>تشغيل</span>
-          </button>
-          <button type="button" class="btn btn-danger btn-xs" data-del-offline-pod="${escapeHtml(ep.id)}">حذف</button>
-        </div>
-      </div>
-    </article>`).join("");
-}
-
-function renderPodcastsView() {
-  const tab = isEffectiveOffline() ? "downloads" : state.podcasts.activeTab;
-  $$("[data-pod-tab]").forEach((b) => b.classList.toggle("active", b.dataset.podTab === tab));
-
-  const grid = $("podcasts-grid");
-  const dlList = $("podcasts-downloads-list");
-  if (tab === "downloads") {
-    grid?.classList.add("hidden");
-    dlList?.classList.remove("hidden");
-    return renderPodcastDownloads();
-  }
-
-  dlList?.classList.add("hidden");
-  grid?.classList.remove("hidden");
-
-  let list = [];
-  if (tab === "arabic") list = state.podcasts.arabicList;
-  else if (tab === "global") list = state.podcasts.globalList;
-  else if (tab === "following") list = state.podcasts.followed;
-  else if (tab === "search") list = state.podcasts.searchList;
-
-  if (!list.length) {
-    grid.innerHTML = `<div class="empty-state"><p class="empty-state-title">${tab === "following" ? "لم تتابع أي بودكاست بعد" : "لا توجد برامج معروضة حالياً"}</p></div>`;
-    return;
-  }
-
-  grid.innerHTML = list.map((pod, idx) => `
-    <article class="podcast-card glass-panel" data-open-pod-tab="${escapeHtml(tab)}" data-open-pod-idx="${idx}">
-      <div class="podcast-art-wrap">
-        ${pod.artwork ? `<img src="${escapeHtml(pod.artwork)}" alt="${escapeHtml(pod.title)}" loading="lazy">` : `<span class="ms-icon" style="font-size:38px;">podcasts</span>`}
-      </div>
-      <h4 class="safe-text">${escapeHtml(pod.title)}</h4>
-      <p class="safe-text">${escapeHtml(pod.author || "")}</p>
-    </article>`).join("");
-}
-
-/* ==========================================================================
-   10. استيراد الكتب المحلية بخصوصية كاملة وإدارة الرفوف المخصصة
+   9. استيراد الكتب المحلية بخصوصية كاملة وحفظها على القرص + الرفوف المخصصة
    ========================================================================== */
 
 async function extractLocalBookMeta(file, buffer) {
@@ -2250,12 +1849,9 @@ async function extractLocalBookMeta(file, buffer) {
   } else {
     try {
       const pdfjs = await ensurePdfEngine();
-      const pdf = await pdfjs.getDocument({
-        data: buffer.slice(0),
-        cMapUrl: PDF_CMAP_URL,
-        cMapPacked: true,
-        standardFontDataUrl: PDF_STD_FONTS_URL
-      }).promise;
+      const opts = { data: buffer.slice(0), useSystemFonts: true };
+      if (!isEffectiveOffline()) { opts.cMapUrl = PDF_CMAP_URL; opts.cMapPacked = true; opts.standardFontDataUrl = PDF_STD_FONTS_URL; }
+      const pdf = await pdfjs.getDocument(opts).promise;
       const page = await pdf.getPage(1);
       const vp = page.getViewport({ scale: 0.45 });
       const canvas = document.createElement("canvas");
@@ -2280,7 +1876,7 @@ async function handleImportLocalFiles(fileList) {
       const buffer = await file.arrayBuffer();
       const meta = await extractLocalBookMeta(file, buffer);
       const id = `local_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-      await VaultDB.putLocal({
+      await Vault.putLocal({
         id,
         title: meta.title,
         authorName: meta.authorName,
@@ -2303,7 +1899,7 @@ async function handleImportLocalFiles(fileList) {
     await persistLibraryAndShelves();
     await loadVaultIndex();
     renderAllViews();
-    showToast("أُضيف إلى مكتبتك", `تم حفظ ${added} ملف بنجاح بدون إنترنت.`, "success");
+    showToast("أُضيف إلى مكتبتك", `تم حفظ ${added} ملف محلياً بخصوصية كاملة.`, "success");
     if (added === 1 && lastBookId) openBookPage(lastBookId);
   }
 }
@@ -2316,9 +1912,7 @@ function openEditLocalBookModal(bookId) {
   $("edit-local-title").value = book.title || "";
   $("edit-local-author").value = book.authorName || "";
   $("edit-local-summary").value = book.summary || "";
-  $("edit-local-cover-preview").innerHTML = book.coverUrl
-    ? `<img src="${escapeHtml(book.coverUrl)}" alt="">`
-    : `<span class="ms-icon">book</span>`;
+  $("edit-local-cover-preview").innerHTML = book.coverUrl ? `<img src="${escapeHtml(book.coverUrl)}" alt="">` : `<span class="ms-icon">book</span>`;
   openModal("modal-edit-local-book");
 }
 
@@ -2326,7 +1920,7 @@ async function saveEditedLocalBook(e) {
   e.preventDefault();
   const id = state.editingLocalBookId;
   if (!id) return;
-  const rec = await VaultDB.getLocal(id);
+  const rec = await Vault.getLocal(id);
   if (!rec) return;
 
   rec.title = $("edit-local-title").value.trim() || rec.title;
@@ -2334,7 +1928,7 @@ async function saveEditedLocalBook(e) {
   rec.summary = $("edit-local-summary").value.trim();
   if (state.pendingLocalCoverDataUrl) rec.coverUrl = state.pendingLocalCoverDataUrl;
 
-  await VaultDB.putLocal(rec);
+  await Vault.putLocal(rec);
   await loadVaultIndex();
   closeAllModals();
   renderAllViews();
@@ -2371,15 +1965,15 @@ function renderCustomShelvesModalList() {
 
 /* ==================== نهاية الجزء 1 من 2 (الصق الجزء 2 أسفل هذا السطر مباشرة) ==================== */
 /* ==========================================================================
-   تطبيق «ص» (saad-app) — المحرك البرمجي الشامل v3.5 (الجزء 2 من 2)
-   - عرض العوالم الستة + صفحة المؤلف + فصول المناهج وأدوات الطالب
-   - القارئ المحسّن: إصلاح تظليل الكلمات العربية في PDF + ثبات رقم الصفحة + المعاينة
-   - استوديو بطاقات الاقتباس + المعجم الفوري + صوتيات الطبيعة
-   - التكامل الأصلي مع أندرويد: دخول Google بلمسة واحدة + زر الرجوع + الروابط العميقة
+   تطبيق «ص» (saad-app) — المحرك البرمجي الرسمي v3.0.0 (الجزء 2 من 2)
+   - عرض العوالم الستة + حدود الزائر + نوافذ التأكيد لكل إجراء مهم
+   - مشاركة الملفات المحلية باسمها المعدّل + تحميل الكتب القابل للاستئناف (%)
+   - القارئ المحسّن (PDF طبقة النص الرسمية + EPUB + القراءة من القرص المحلي)
+   - إشعارات الإدارة + التحديث الذاتي + إضافات الأندرويد الأصلية + الإقلاع الفوري
    ========================================================================== */
 
 /* ==========================================================================
-   11. التنقل وبناء واجهات مكتبتي، استكشاف، الشركاء، المؤلفين، والمناهج
+   10. التنقل وبناء واجهات مكتبتي، استكشاف، الشركاء، المؤلفين، والمناهج
    ========================================================================== */
 
 function navigateToView(viewName, resetStack = false) {
@@ -2401,8 +1995,8 @@ function navigateToView(viewName, resetStack = false) {
   if (viewName === "podcasts") {
     $("podcast-detail-panel")?.classList.add("hidden");
     $("podcasts-home-panel")?.classList.remove("hidden");
-    if (!isEffectiveOffline()) loadPodcastCatalog(state.podcasts.activeTab === "global" ? "global" : "arabic");
-    else renderPodcastsView();
+    if (!isEffectiveOffline()) PodcastCtrl.loadCatalog(state.podcasts.activeTab === "global" ? "global" : "arabic");
+    else PodcastCtrl.renderView();
   }
 
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -2427,7 +2021,7 @@ function renderAllViews() {
     renderDiscoverView();
     renderCurriculaView();
   }
-  if (state.activeView === "podcasts") renderPodcastsView();
+  if (state.activeView === "podcasts") PodcastCtrl.renderView();
   renderQuotesView();
   renderProfileView();
 }
@@ -2514,6 +2108,7 @@ function buildBookCardHtml(book) {
   const pct = prog ? Math.min(100, Math.max(0, Number(prog.percent) || 0)) : 0;
   const accessible = canReadBook(book);
   const isOffline = book.isLocal || state.offlineIds.has(book.id);
+  const dlTask = !book.isLocal ? SaadDownloader.getTask(`book_${book.id}`) : null;
   const partner = getPartnerById(book.partnerId);
   const isCurr = Boolean(book.isCurriculum || partner?.type === "curriculum");
 
@@ -2530,9 +2125,14 @@ function buildBookCardHtml(book) {
     topChip = `<span class="book-mini-chip chip-pro"><span class="ms-icon">lock</span><span>Pro</span></span>`;
   }
 
-  const rightChip = isOffline && !book.isLocal
-    ? `<span class="book-mini-chip chip-offline" title="محفوظ بدون إنترنت"><span class="ms-icon">offline_pin</span></span>`
-    : (book.avgRating ? `<span class="book-mini-chip">★ ${Number(book.avgRating).toFixed(1)}</span>` : "");
+  let rightChip = "";
+  if (dlTask && (dlTask.status === "downloading" || dlTask.status === "paused")) {
+    rightChip = `<span class="book-mini-chip chip-offline" dir="ltr">${dlTask.percent}%</span>`;
+  } else if (isOffline && !book.isLocal) {
+    rightChip = `<span class="book-mini-chip chip-offline" title="محفوظ بدون إنترنت"><span class="ms-icon">offline_pin</span></span>`;
+  } else if (book.avgRating) {
+    rightChip = `<span class="book-mini-chip">★ ${Number(book.avgRating).toFixed(1)}</span>`;
+  }
 
   const coverHtml = book.coverUrl
     ? `<img src="${escapeHtml(book.coverUrl)}" class="book-cover-img" alt="${escapeHtml(book.title)}" loading="lazy">`
@@ -2759,31 +2359,37 @@ function openProviderPage(partnerId) {
 }
 
 async function toggleFollowPartner(partnerId) {
-  if (!state.user) {
-    showToast("سجّل الدخول أولاً", "لتصلك تنبيهات الإصدارات الجديدة.", "warning");
-    return triggerGoogleLogin();
-  }
-  const exists = state.followedPartners.includes(partnerId);
-  if (exists) state.followedPartners = state.followedPartners.filter((id) => id !== partnerId);
-  else state.followedPartners.push(partnerId);
-  saveScopedLocalState("followed");
-
+  if (!requireSignedIn("متابعة المكتبات وتلقي إشعارات الإصدارات الجديدة")) return;
   const partner = getPartnerById(partnerId);
-  if (partner) partner.followersCount = Math.max(0, (Number(partner.followersCount) || 0) + (exists ? -1 : 1));
+  const exists = state.followedPartners.includes(partnerId);
 
-  if (!isEffectiveOffline()) {
-    updateDoc(doc(db, "users", state.user.uid), {
-      followedPartners: exists ? arrayRemove(partnerId) : arrayUnion(partnerId)
-    }).catch(() => {});
-    updateDoc(doc(db, "partners", partnerId), { followersCount: increment(exists ? -1 : 1) }).catch(() => {});
-    const fRef = doc(db, "partners", partnerId, "followers", state.user.uid);
-    if (exists) deleteDoc(fRef).catch(() => {});
-    else setDoc(fRef, { uid: state.user.uid, createdAt: serverTimestamp() }).catch(() => {});
+  const apply = () => {
+    if (exists) state.followedPartners = state.followedPartners.filter((id) => id !== partnerId);
+    else state.followedPartners.push(partnerId);
+    saveScopedLocalState("followed");
+
+    if (partner) partner.followersCount = Math.max(0, (Number(partner.followersCount) || 0) + (exists ? -1 : 1));
+    if (!isEffectiveOffline()) {
+      updateDoc(doc(db, "users", state.user.uid), {
+        followedPartners: exists ? arrayRemove(partnerId) : arrayUnion(partnerId)
+      }).catch(() => {});
+      updateDoc(doc(db, "partners", partnerId), { followersCount: increment(exists ? -1 : 1) }).catch(() => {});
+      const fRef = doc(db, "partners", partnerId, "followers", state.user.uid);
+      if (exists) deleteDoc(fRef).catch(() => {});
+      else setDoc(fRef, { uid: state.user.uid, createdAt: serverTimestamp() }).catch(() => {});
+    }
+
+    computeFollowedNewReleases();
+    syncPushTopics();
+    if (state.activeView === "provider" && state.activeProviderId === partnerId) openProviderPage(partnerId);
+    showToast(exists ? "تم إلغاء المتابعة" : "تمت المتابعة ✓", exists ? "" : "سيصلك إشعار فوري عند صدور أي كتاب جديد حتى والتطبيق مغلق.", "success", 2600);
+  };
+
+  if (exists) {
+    askAction("إلغاء متابعة المكتبة", `هل تريد إلغاء متابعة «${partner?.name || "هذه المكتبة"}» وإيقاف إشعارات إصداراتها؟`, "إلغاء المتابعة", apply, "notifications_off");
+  } else {
+    apply();
   }
-
-  computeFollowedNewReleases();
-  if (state.activeView === "provider" && state.activeProviderId === partnerId) openProviderPage(partnerId);
-  showToast(exists ? "تم إلغاء المتابعة" : "تمت المتابعة ✓", exists ? "" : "سيصلك تنبيه فور صدور أي كتاب جديد.", "success", 2200);
 }
 
 function openAuthorPage(rawAuthorName) {
@@ -2813,12 +2419,8 @@ function openAuthorPage(rawAuthorName) {
   }
 
   const socBtn = $("btn-author-social");
-  if (rec?.socialUrl) {
-    socBtn.href = rec.socialUrl;
-    socBtn.classList.remove("hidden");
-  } else {
-    socBtn.classList.add("hidden");
-  }
+  if (rec?.socialUrl) { socBtn.href = rec.socialUrl; socBtn.classList.remove("hidden"); }
+  else socBtn.classList.add("hidden");
 
   const isFollowing = state.followedAuthors.some((a) => normalizeArabic(a) === normalizeArabic(displayName));
   const fBtn = $("btn-author-follow");
@@ -2830,22 +2432,29 @@ function openAuthorPage(rawAuthorName) {
 }
 
 async function toggleFollowAuthor(authorName) {
-  if (!state.user) {
-    showToast("سجّل الدخول أولاً", "لتصلك تنبيهات إصدارات المؤلف الجديدة.", "warning");
-    return triggerGoogleLogin();
-  }
+  if (!requireSignedIn("متابعة المؤلفين وتلقي إشعارات إصداراتهم")) return;
   const norm = normalizeArabic(authorName);
   const exists = state.followedAuthors.some((a) => normalizeArabic(a) === norm);
-  if (exists) state.followedAuthors = state.followedAuthors.filter((a) => normalizeArabic(a) !== norm);
-  else state.followedAuthors.push(authorName);
-  saveScopedLocalState("followedAuthors");
 
-  if (!isEffectiveOffline()) {
-    setDoc(doc(db, "users", state.user.uid), { followedAuthors: state.followedAuthors }, { merge: true }).catch(() => {});
+  const apply = () => {
+    if (exists) state.followedAuthors = state.followedAuthors.filter((a) => normalizeArabic(a) !== norm);
+    else state.followedAuthors.push(authorName);
+    saveScopedLocalState("followedAuthors");
+
+    if (!isEffectiveOffline()) {
+      setDoc(doc(db, "users", state.user.uid), { followedAuthors: state.followedAuthors }, { merge: true }).catch(() => {});
+    }
+    computeFollowedNewReleases();
+    syncPushTopics();
+    if (state.activeView === "author") openAuthorPage(authorName);
+    showToast(exists ? "أُلغيت المتابعة" : "تمت متابعة المؤلف ✓", exists ? "" : "سيصلك إشعار فوري عند أي إصدار جديد للمؤلف.", "success", 2400);
+  };
+
+  if (exists) {
+    askAction("إلغاء متابعة المؤلف", `هل تريد إلغاء متابعة «${authorName}»؟`, "إلغاء المتابعة", apply, "notifications_off");
+  } else {
+    apply();
   }
-  computeFollowedNewReleases();
-  if (state.activeView === "author") openAuthorPage(authorName);
-  showToast(exists ? "أُلغيت المتابعة" : "تمت متابعة المؤلف ✓", "", "success", 2000);
 }
 
 function renderCurriculaView() {
@@ -2876,9 +2485,7 @@ function renderCurriculaView() {
     mySec.classList.remove("hidden");
     $("my-curr-name").textContent = adopted.name;
     $("my-curr-country").textContent = adopted.country ? `${adopted.country}${adopted.stage ? ` · ${adopted.stage}` : ""}` : "منهج دراسي معتمد";
-    $("my-curr-logo").innerHTML = adopted.logoUrl
-      ? `<img src="${escapeHtml(adopted.logoUrl)}" alt="">`
-      : `<span>${escapeHtml((adopted.name || "م").slice(0, 1))}</span>`;
+    $("my-curr-logo").innerHTML = adopted.logoUrl ? `<img src="${escapeHtml(adopted.logoUrl)}" alt="">` : `<span>${escapeHtml((adopted.name || "م").slice(0, 1))}</span>`;
     $("browse-curricula-title").textContent = "الاطلاع على مناهج أخرى (عرض فقط)";
 
     const myBooksAll = state.cloudBooks.filter((b) => b.partnerId === adopted.id);
@@ -2889,9 +2496,7 @@ function renderCurriculaView() {
     const termsBar = $("my-curr-terms-bar");
     if (termsBar) {
       if (termsArr.length > 0) {
-        if (state.activeCurriculumTerm !== "all" && !termsArr.includes(state.activeCurriculumTerm)) {
-          state.activeCurriculumTerm = "all";
-        }
+        if (state.activeCurriculumTerm !== "all" && !termsArr.includes(state.activeCurriculumTerm)) state.activeCurriculumTerm = "all";
         termsBar.classList.remove("hidden");
         termsBar.innerHTML = `<button type="button" class="pill-chip ${state.activeCurriculumTerm === "all" ? "active" : ""}" data-curr-term="all">كل الفصول (${myBooksAll.length})</button>` +
           termsArr.map((t) => {
@@ -2904,10 +2509,7 @@ function renderCurriculaView() {
       }
     }
 
-    const filteredBooks = state.activeCurriculumTerm === "all"
-      ? myBooksAll
-      : myBooksAll.filter((b) => b.term === state.activeCurriculumTerm);
-
+    const filteredBooks = state.activeCurriculumTerm === "all" ? myBooksAll : myBooksAll.filter((b) => b.term === state.activeCurriculumTerm);
     renderBooksIntoContainer($("my-curriculum-books"), filteredBooks, "grid", `<div class="empty-state"><p class="empty-state-title">لا توجد كتب في هذا الفصل حالياً</p></div>`);
 
     renderCurriculumNotebook(myBooksAll);
@@ -2919,9 +2521,7 @@ function renderCurriculaView() {
   }
 
   const qNorm = normalizeArabic($("curricula-search-input")?.value || "");
-  const list = curricula.filter((c) =>
-    !qNorm || normalizeArabic(`${c.name} ${c.country || ""} ${c.stage || ""}`).includes(qNorm)
-  );
+  const list = curricula.filter((c) => !qNorm || normalizeArabic(`${c.name} ${c.country || ""} ${c.stage || ""}`).includes(qNorm));
 
   const grid = $("curricula-list-grid");
   if (!grid) return;
@@ -2935,9 +2535,7 @@ function renderCurriculaView() {
     return `
       <article class="curr-card glass-panel">
         <div class="curr-card-head">
-          <div class="curr-card-logo">
-            ${c.logoUrl ? `<img src="${escapeHtml(c.logoUrl)}" alt="">` : escapeHtml((c.name || "م").slice(0, 1))}
-          </div>
+          <div class="curr-card-logo">${c.logoUrl ? `<img src="${escapeHtml(c.logoUrl)}" alt="">` : escapeHtml((c.name || "م").slice(0, 1))}</div>
           <div style="flex:1;min-width:0;">
             <strong class="safe-text" style="display:block;font-size:0.92rem;">${escapeHtml(c.name)}</strong>
             <span class="field-hint">${escapeHtml(c.country || "")}${c.stage ? ` · ${escapeHtml(c.stage)}` : ""}</span>
@@ -2959,7 +2557,7 @@ function renderCurriculumNotebook(currBooks) {
   const bookIds = new Set(currBooks.map((b) => b.id));
   const items = state.highlights.filter((h) => bookIds.has(h.bookId));
   if (!items.length) {
-    el.innerHTML = `<p class="field-hint" style="text-align:center;padding:16px;">لا توجد تظليلات أو ملاحظات في كتب منهجك بعد — أي ملاحظة تسجّلها أثناء المذاكرة ستتجمع هنا تلقائياً.</p>`;
+    el.innerHTML = `<p class="field-hint" style="text-align:center;padding:16px;">لا توجد تظليلات أو ملاحظات في كتب منهجك بعد.</p>`;
     return;
   }
   el.innerHTML = items.map((h) => `
@@ -3007,19 +2605,30 @@ function renderCurriculumPlanner() {
 }
 
 async function adoptCurriculum(currId) {
-  state.myCurriculumId = currId;
-  state.previewCurriculumId = null;
-  state.activeCurriculumTerm = "all";
-  saveScopedLocalState("curriculum");
-  if (state.user && !isEffectiveOffline()) {
-    setDoc(doc(db, "users", state.user.uid), { myCurriculumId: currId }, { merge: true }).catch(() => {});
+  if (!requireSignedIn("اعتماد منهجك الدراسي وأدوات المذاكرة")) return;
+  const target = getPartnerById(currId);
+  const execute = () => {
+    state.myCurriculumId = currId;
+    state.previewCurriculumId = null;
+    state.activeCurriculumTerm = "all";
+    saveScopedLocalState("curriculum");
+    if (state.user && !isEffectiveOffline()) {
+      setDoc(doc(db, "users", state.user.uid), { myCurriculumId: currId }, { merge: true }).catch(() => {});
+    }
+    syncPushTopics();
+    renderCurriculaView();
+    showToast("تم اعتماد منهجك الدراسي ✓", "أصبحت فصوله وكتبه وأدوات المذاكرة جاهزة لك.", "success");
+  };
+
+  if (state.myCurriculumId && state.myCurriculumId !== currId) {
+    askAction("تغيير المنهج الدراسي", `هل تريد استبدال منهجك الحالي بمنهج «${target?.name || "المنهج الجديد"}»؟`, "استبدال", execute, "school");
+  } else {
+    execute();
   }
-  renderCurriculaView();
-  showToast("تم اعتماد منهجك الدراسي", "أصبحت فصوله وكتبه وأدوات المذاكرة جاهزة لك.", "success");
 }
 
 /* ==========================================================================
-   12. صفحة الكتاب المستقلة + تقييمات Google Play + التعليقات + التقييم التربوي
+   11. صفحة الكتاب المستقلة + مشاركة الملف المحلي + التحميل المئوي للأوفلاين
    ========================================================================== */
 
 function openBookPage(bookId, pushNav = true) {
@@ -3034,11 +2643,13 @@ function openBookPage(bookId, pushNav = true) {
   const previewPct = !accessible ? getEffectivePreviewPercent(book) : 0;
   const inLib = Boolean(book.isLocal || state.myLibrary[book.id]);
   const isOffline = state.offlineIds.has(book.id);
+  const dlTask = !book.isLocal ? SaadDownloader.getTask(`book_${book.id}`) : null;
   const prog = state.progressMap[book.id];
   const pct = prog ? Math.round(Number(prog.percent) || 0) : 0;
 
   $("book-page-crumb").textContent = isCurr ? (book.term || "كتاب منهجي") : (book.isLocal ? "ملف من جهازك" : "صفحة الكتاب");
   $("btn-share-book").classList.toggle("hidden", Boolean(book.isLocal));
+  $("btn-book-share-local")?.classList.toggle("hidden", !book.isLocal);
   $("btn-book-edit-local").classList.toggle("hidden", !book.isLocal);
   $("btn-book-delete-local").classList.toggle("hidden", !book.isLocal);
 
@@ -3100,26 +2711,21 @@ function openBookPage(bookId, pushNav = true) {
     if (!book.isLocal) {
       const offBtn = document.createElement("button");
       offBtn.type = "button";
-      offBtn.className = "btn btn-soft btn-sm";
-      offBtn.innerHTML = `<span class="ms-icon">${isOffline ? "offline_pin" : "cloud_download"}</span><span>${isOffline ? "إزالة الأوفلاين" : "حفظ بدون إنترنت"}</span>`;
-      offBtn.onclick = async () => {
-        if (isOffline) {
-          await VaultDB.deleteOffline(book.id);
-          await loadVaultIndex();
-          openBookPage(book.id, false);
-          showToast("تمت الإزالة من الأوفلاين", "", "info", 2000);
-        } else {
-          offBtn.disabled = true;
-          offBtn.textContent = "جاري الحفظ...";
-          try {
-            await downloadBookToOfflineVault(book);
-            openBookPage(book.id, false);
-          } catch (err) {
-            showToast("تعذّر الحفظ", err.message, "error");
-            openBookPage(book.id, false);
-          }
-        }
-      };
+      offBtn.id = "btn-bp-offline-action";
+      if (isOffline) {
+        offBtn.className = "btn btn-soft btn-sm";
+        offBtn.innerHTML = `<span class="ms-icon">offline_pin</span><span>محفوظ ✓ (إزالة)</span>`;
+      } else if (dlTask?.status === "downloading") {
+        offBtn.className = "btn btn-primary btn-sm";
+        offBtn.innerHTML = `<span class="ms-icon">pause</span><span dir="ltr">جاري الحفظ ${dlTask.percent}%</span>`;
+      } else if (dlTask?.status === "paused") {
+        offBtn.className = "btn btn-soft btn-sm";
+        offBtn.innerHTML = `<span class="ms-icon">play_arrow</span><span>استئناف ${dlTask.percent}%</span>`;
+      } else {
+        offBtn.className = "btn btn-soft btn-sm";
+        offBtn.innerHTML = `<span class="ms-icon">cloud_download</span><span>حفظ بدون إنترنت</span>`;
+      }
+      offBtn.onclick = () => toggleBookOfflineDownload(book);
       acts.appendChild(offBtn);
     }
   } else if (previewPct > 0 && !isEffectiveOffline()) {
@@ -3127,7 +2733,10 @@ function openBookPage(bookId, pushNav = true) {
     prevBtn.type = "button";
     prevBtn.className = "btn btn-primary";
     prevBtn.innerHTML = `<span class="ms-icon">visibility</span><span>معاينة مجانية (${previewPct}%)</span>`;
-    prevBtn.onclick = () => openBookReader(book.id, null, previewPct);
+    prevBtn.onclick = () => {
+      if (!requireSignedIn("قراءة المعاينات المجانية للكتب المحمية")) return;
+      openBookReader(book.id, null, previewPct);
+    };
     acts.appendChild(prevBtn);
   }
 
@@ -3138,14 +2747,18 @@ function openBookPage(bookId, pushNav = true) {
     libBtn.innerHTML = `<span class="ms-icon">${inLib ? "library_add_check" : "library_add"}</span><span>${inLib ? "في مكتبتي" : "إضافة لمكتبتي"}</span>`;
     libBtn.onclick = async () => {
       if (inLib) {
-        delete state.myLibrary[book.id];
-        showToast("أُزيل من مكتبتي", "", "info", 1800);
+        askAction("إزالة من مكتبتي", `هل تريد إزالة «${book.title}» من قائمة مكتبتك؟`, "إزالة", async () => {
+          delete state.myLibrary[book.id];
+          await persistLibraryAndShelves();
+          openBookPage(book.id, false);
+          showToast("أُزيل من مكتبتي", "", "info", 1800);
+        }, "remove_circle_outline");
       } else {
         state.myLibrary[book.id] = { status: "want", shelfId: "", addedAt: Date.now() };
-        showToast("أُضيف إلى مكتبتي", "", "success", 2000);
+        await persistLibraryAndShelves();
+        openBookPage(book.id, false);
+        showToast("أُضيف إلى مكتبتي ✓", "", "success", 2000);
       }
-      await persistLibraryAndShelves();
-      openBookPage(book.id, false);
     };
     acts.appendChild(libBtn);
   }
@@ -3248,11 +2861,7 @@ function renderGooglePlayOverview(reviews) {
 
   $("bp-rating-bars").innerHTML = [5, 4, 3, 2, 1].map((n) => {
     const pct = total ? Math.round((counts[n] / total) * 100) : 0;
-    return `
-      <div class="gplay-bar-row">
-        <span>${n}</span>
-        <div class="gplay-bar-track"><span class="gplay-bar-fill" style="width:${pct}%"></span></div>
-      </div>`;
+    return `<div class="gplay-bar-row"><span>${n}</span><div class="gplay-bar-track"><span class="gplay-bar-fill" style="width:${pct}%"></span></div></div>`;
   }).join("");
 }
 
@@ -3265,10 +2874,7 @@ function paintStarPicker(container, val) {
 }
 
 async function submitBookRating(book, stars, text = "") {
-  if (!state.user) {
-    showToast("سجّل الدخول أولاً", "لإضافة تقييمك على هذا الكتاب.", "warning");
-    return triggerGoogleLogin();
-  }
+  if (!requireSignedIn("تقييم الكتب ومشاركة انطباعاتك")) return;
   const rating = Math.min(5, Math.max(1, Number(stars) || 5));
   const finished = state.myLibrary[book.id]?.status === "finished" || (state.progressMap[book.id]?.percent || 0) >= 95;
 
@@ -3349,9 +2955,7 @@ async function renderCommentsTree(book, comments) {
     return `
       <article class="comment-card" data-comment-id="${escapeHtml(c.id)}">
         <div class="comment-head">
-          <div class="comment-avatar">
-            ${c.userPhoto ? `<img src="${escapeHtml(c.userPhoto)}" alt="">` : escapeHtml((c.userName || "ق").slice(0, 1))}
-          </div>
+          <div class="comment-avatar">${c.userPhoto ? `<img src="${escapeHtml(c.userPhoto)}" alt="">` : escapeHtml((c.userName || "ق").slice(0, 1))}</div>
           <div class="comment-author-meta">
             <strong>${escapeHtml(c.userName || "قارئ ص")} ${c.verifiedFinish ? `<span class="pill-tag pill-ok" style="margin-right:4px;">أتمّ القراءة</span>` : ""} ${c.ratingBadge ? `<span style="color:#e29d2a;font-size:0.78rem;">★ ${c.ratingBadge}</span>` : ""}</strong>
             <span>${escapeHtml(formatDateAr(c.createdAtMs || c.createdAt))}</span>
@@ -3360,41 +2964,17 @@ async function renderCommentsTree(book, comments) {
         </div>
         <p class="comment-body safe-text">${escapeHtml(c.text)}</p>
         <div class="comment-actions">
-          <button type="button" class="comment-act-btn ${liked ? "liked" : ""}" data-like-comment="${escapeHtml(c.id)}">
-            <span class="ms-icon">thumb_up</span><span>${Number(c.likesCount) || 0}</span>
-          </button>
-          <button type="button" class="comment-act-btn" data-toggle-reply-box="${escapeHtml(c.id)}">
-            <span class="ms-icon">reply</span><span>رد (${replies.length})</span>
-          </button>
+          <button type="button" class="comment-act-btn ${liked ? "liked" : ""}" data-like-comment="${escapeHtml(c.id)}"><span class="ms-icon">thumb_up</span><span>${Number(c.likesCount) || 0}</span></button>
+          <button type="button" class="comment-act-btn" data-toggle-reply-box="${escapeHtml(c.id)}"><span class="ms-icon">reply</span><span>رد (${replies.length})</span></button>
         </div>
-
         <div class="reply-compose hidden" id="reply-box-${escapeHtml(c.id)}">
           <input type="text" class="input input-compact" style="flex:1;" id="reply-input-${escapeHtml(c.id)}" placeholder="اكتب ردك...">
           <button type="button" class="btn btn-primary btn-xs" data-send-reply="${escapeHtml(c.id)}">إرسال</button>
         </div>
-
-        ${replies.length ? `
-          <div class="comment-replies">
-            ${replies.map((r) => {
-              const rLiked = Array.isArray(r.likedBy) && myUid && r.likedBy.includes(myUid);
-              return `
-                <div class="reply-card">
-                  <div class="comment-head">
-                    <div class="comment-avatar" style="width:26px;height:26px;font-size:0.72rem;">
-                      ${r.userPhoto ? `<img src="${escapeHtml(r.userPhoto)}" alt="">` : escapeHtml((r.userName || "ق").slice(0, 1))}
-                    </div>
-                    <div class="comment-author-meta">
-                      <strong style="font-size:0.79rem;">${escapeHtml(r.userName || "قارئ ص")}</strong>
-                      <span>${escapeHtml(formatDateAr(r.createdAtMs || r.createdAt))}</span>
-                    </div>
-                    <button type="button" class="comment-act-btn ${rLiked ? "liked" : ""}" data-like-reply="${escapeHtml(c.id)}|${escapeHtml(r.id)}">
-                      <span class="ms-icon">thumb_up</span><span>${Number(r.likesCount) || 0}</span>
-                    </button>
-                  </div>
-                  <p class="comment-body safe-text" style="font-size:0.81rem;">${escapeHtml(r.text)}</p>
-                </div>`;
-            }).join("")}
-          </div>` : ""}
+        ${replies.length ? `<div class="comment-replies">${replies.map((r) => {
+          const rLiked = Array.isArray(r.likedBy) && myUid && r.likedBy.includes(myUid);
+          return `<div class="reply-card"><div class="comment-head"><div class="comment-avatar" style="width:26px;height:26px;font-size:0.72rem;">${r.userPhoto ? `<img src="${escapeHtml(r.userPhoto)}" alt="">` : escapeHtml((r.userName || "ق").slice(0, 1))}</div><div class="comment-author-meta"><strong style="font-size:0.79rem;">${escapeHtml(r.userName || "قارئ ص")}</strong><span>${escapeHtml(formatDateAr(r.createdAtMs || r.createdAt))}</span></div><button type="button" class="comment-act-btn ${rLiked ? "liked" : ""}" data-like-reply="${escapeHtml(c.id)}|${escapeHtml(r.id)}"><span class="ms-icon">thumb_up</span><span>${Number(r.likesCount) || 0}</span></button></div><p class="comment-body safe-text" style="font-size:0.81rem;">${escapeHtml(r.text)}</p></div>`;
+        }).join("")}</div>` : ""}
       </article>`;
   }).join("");
 }
@@ -3408,10 +2988,7 @@ async function loadBookEduEvaluations(book) {
 
   try {
     const snap = await getDocs(collection(db, "books", book.id, "eduEvaluations"));
-    const evals = snap.docs
-      .map((d) => ({ id: d.id, ...d.data(), updatedAtMs: toMs(d.data().updatedAt) }))
-      .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
-
+    const evals = snap.docs.map((d) => ({ id: d.id, ...d.data(), updatedAtMs: toMs(d.data().updatedAt) })).sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
     $("edu-eval-count").textContent = `${evals.length} تقييم تربوي`;
     $("edu-evals-list").innerHTML = evals.length
       ? evals.map((ev) => `
@@ -3439,8 +3016,7 @@ async function loadBookEduEvaluations(book) {
 async function submitEduEvaluation(e) {
   e.preventDefault();
   const book = findBookById(state.activeBookId);
-  if (!book) return;
-  if (!state.user) { showToast("سجّل الدخول أولاً", "", "warning"); return triggerGoogleLogin(); }
+  if (!book || !requireSignedIn("إرسال التقييم التربوي")) return;
 
   await setDoc(doc(db, "books", book.id, "eduEvaluations", state.user.uid), {
     uid: state.user.uid,
@@ -3454,12 +3030,12 @@ async function submitEduEvaluation(e) {
   }, { merge: true });
 
   $("edu-note-input").value = "";
-  showToast("تم حفظ التقييم التربوي", "شكراً لمساهمتك.", "success");
+  showToast("تم حفظ التقييم التربوي ✓", "شكراً لمساهمتك.", "success");
   loadBookEduEvaluations(book);
 }
 
 /* ==========================================================================
-   13. ذاكرة القراءة + صفحة حسابي وبطاقة عضوية «ص Pro»
+   12. ذاكرة القراءة + صفحة حسابي وعضوية «ص Pro»
    ========================================================================== */
 
 function renderQuotesView() {
@@ -3467,9 +3043,7 @@ function renderQuotesView() {
   $("badge-bookmarks-count").textContent = state.bookmarks.length;
 
   const bookNames = new Map();
-  [...state.highlights, ...state.bookmarks].forEach((x) => {
-    if (x.bookId && x.bookTitle) bookNames.set(x.bookId, x.bookTitle);
-  });
+  [...state.highlights, ...state.bookmarks].forEach((x) => { if (x.bookId && x.bookTitle) bookNames.set(x.bookId, x.bookTitle); });
 
   const filterWrap = $("quotes-book-filter-wrap");
   if (filterWrap) {
@@ -3480,9 +3054,7 @@ function renderQuotesView() {
       });
       filterWrap.innerHTML = html;
       filterWrap.classList.remove("hidden");
-    } else {
-      filterWrap.classList.add("hidden");
-    }
+    } else filterWrap.classList.add("hidden");
   }
 
   const hlList = state.highlights.filter((h) => state.quotesBookFilter === "all" || h.bookId === state.quotesBookFilter);
@@ -3494,9 +3066,7 @@ function renderQuotesView() {
           <div class="quote-wall-footer">
             <strong>${escapeHtml(h.bookTitle || "كتاب")}</strong>
             <div class="inline-actions">
-              <button type="button" class="btn btn-soft btn-xs" data-quote-card-hl="${escapeHtml(h.id)}" title="بطاقة اقتباس مصورة">
-                <span class="ms-icon" style="font-size:15px;">image</span><span>بطاقة</span>
-              </button>
+              <button type="button" class="btn btn-soft btn-xs" data-quote-card-hl="${escapeHtml(h.id)}"><span class="ms-icon" style="font-size:15px;">image</span><span>بطاقة</span></button>
               ${findBookById(h.bookId) ? `<button type="button" class="btn btn-ghost btn-xs" data-jump-hl="${escapeHtml(h.id)}">الموضع</button>` : ""}
               <button type="button" class="btn btn-danger btn-xs" data-del-hl="${escapeHtml(h.id)}">✕</button>
             </div>
@@ -3539,9 +3109,7 @@ function renderProfileView() {
     if (state.userDoc?.schoolName) {
       schoolEl.textContent = `المدرسة: ${state.userDoc.schoolName}`;
       schoolEl.classList.remove("hidden");
-    } else {
-      schoolEl.classList.add("hidden");
-    }
+    } else schoolEl.classList.add("hidden");
 
     const av = $("prof-avatar");
     const letEl = $("prof-avatar-letter");
@@ -3565,19 +3133,11 @@ function renderProfileView() {
     }
 
     const subsWrap = $("my-active-subs-list");
-    if (pro.unlockedPartnerIds.length) {
-      subsWrap.innerHTML = pro.unlockedPartnerIds.map((pid) => {
-        const p = getPartnerById(pid);
-        if (!p) return "";
-        return `
-          <button type="button" class="sub-partner-chip" data-open-provider="${escapeHtml(p.id)}">
-            ${p.logoUrl ? `<img src="${escapeHtml(p.logoUrl)}" alt="">` : ""}
-            <span>${escapeHtml(p.name)}</span>
-          </button>`;
-      }).join("");
-    } else {
-      subsWrap.innerHTML = "";
-    }
+    subsWrap.innerHTML = pro.unlockedPartnerIds.map((pid) => {
+      const p = getPartnerById(pid);
+      if (!p) return "";
+      return `<button type="button" class="sub-partner-chip" data-open-provider="${escapeHtml(p.id)}">${p.logoUrl ? `<img src="${escapeHtml(p.logoUrl)}" alt="">` : ""}<span>${escapeHtml(p.name)}</span></button>`;
+    }).join("");
 
     $("btn-profile-switch-subprof")?.classList.toggle("hidden", !state.prefs.multiProfilesEnabled);
     $("devices-count-label").textContent = `${state.devices.length} جهاز مسجّل على هذا الحساب`;
@@ -3591,9 +3151,7 @@ function renderProfileView() {
   $("stat-books-opened").textContent = libBooks.length;
   $("stat-books-finished").textContent = finished;
   $("stat-reading-streak").textContent = state.streak?.count || 0;
-  if ($("stat-today-mins")) {
-    $("stat-today-mins").textContent = `${state.dailyRead?.mins || 0}/${state.prefs.dailyGoalMins || 20} د`;
-  }
+  if ($("stat-today-mins")) $("stat-today-mins").textContent = `${state.dailyRead?.mins || 0}/${state.prefs.dailyGoalMins || 20} د`;
 
   syncPrefsUI();
 }
@@ -3623,10 +3181,11 @@ function syncPrefsUI() {
 }
 
 /* ==========================================================================
-   14. استوديو بطاقات الاقتباس + المعجم والترجمة الفورية + مركز الدعم
+   13. استوديو بطاقات الاقتباس + المعجم الفوري + مركز الدعم
    ========================================================================== */
 
 function openQuoteCardStudio(text, bookTitle, authorName) {
+  if (!requireSignedIn("تصميم ومشاركة بطاقات الاقتباس المصورة")) return;
   state.quoteCardPayload = { text: String(text || "").trim(), bookTitle: bookTitle || "كتاب", authorName: authorName || "" };
   renderQuoteCardCanvas();
   openModal("modal-quote-card");
@@ -3677,20 +3236,14 @@ function renderQuoteCardCanvas() {
   const maxW = W - 160;
   for (const w of words) {
     const test = current ? `${current} ${w}` : w;
-    if (ctx.measureText(test).width > maxW && current) {
-      lines.push(current);
-      current = w;
-    } else {
-      current = test;
-    }
+    if (ctx.measureText(test).width > maxW && current) { lines.push(current); current = w; }
+    else current = test;
   }
   if (current) lines.push(current);
 
   const lineH = fontSize * 1.65;
   const startY = Math.max(210, (H - lines.length * lineH) / 2);
-  lines.slice(0, 8).forEach((line, idx) => {
-    ctx.fillText(line, W / 2, startY + idx * lineH);
-  });
+  lines.slice(0, 8).forEach((line, idx) => ctx.fillText(line, W / 2, startY + idx * lineH));
 
   ctx.fillStyle = st.accent;
   ctx.font = "700 28px Tajawal, sans-serif";
@@ -3710,6 +3263,7 @@ function renderQuoteCardCanvas() {
 }
 
 async function openDictionaryModal(rawText) {
+  if (!requireSignedIn("المعجم والترجمة الفورية أثناء القراءة")) return;
   const text = String(rawText || "").trim().slice(0, 260);
   if (!text) return;
 
@@ -3723,18 +3277,14 @@ async function openDictionaryModal(rawText) {
   openModal("modal-dictionary");
 
   if (isEffectiveOffline()) {
-    $("dict-result-box").textContent = "المعجم الفوري يحتاج اتصالاً بالإنترنت — يمكنك فتح ترجمة جوجل عند عودة الاتصال.";
+    $("dict-result-box").textContent = "المعجم الفوري يحتاج اتصالاً بالإنترنت.";
     return;
   }
 
   try {
     const data = await httpGetJsonDirect(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(langPair)}`);
     const translated = data?.responseData?.translatedText || "";
-    const extraMatches = (data?.matches || [])
-      .map((m) => m.translation)
-      .filter((t) => t && t !== translated)
-      .slice(0, 3);
-
+    const extraMatches = (data?.matches || []).map((m) => m.translation).filter((t) => t && t !== translated).slice(0, 3);
     if (translated) {
       $("dict-result-box").innerHTML = `
         <strong style="display:block;font-size:0.96rem;color:var(--brand);margin-bottom:6px;">${escapeHtml(translated)}</strong>
@@ -3743,7 +3293,7 @@ async function openDictionaryModal(rawText) {
       $("dict-result-box").textContent = "لم تتوفر ترجمة مباشرة؛ اضغط «فتح في ترجمة جوجل» أدناه.";
     }
   } catch {
-    $("dict-result-box").textContent = "تعذّر الاتصال بخدمة الترجمة الفورية؛ اضغط «فتح في ترجمة جوجل» أدناه.";
+    $("dict-result-box").textContent = "تعذّر الاتصال بخدمة الترجمة؛ اضغط «فتح في ترجمة جوجل» أدناه.";
   }
 }
 
@@ -3801,32 +3351,27 @@ function renderMySupportTickets() {
 
 async function handleSubmitSupportTicket(e) {
   e.preventDefault();
-  if (!state.user) {
-    showToast("سجّل الدخول أولاً", "يرجى تسجيل الدخول بحساب Google لإرسال طلبك ومتابعة الرد.", "warning");
-    return triggerGoogleLogin();
-  }
+  if (!requireSignedIn("إرسال طلب دعم ومتابعة رد الإدارة")) return;
   if (isEffectiveOffline()) return showToast("لا يوجد اتصال بالإنترنت", "", "warning");
 
   const type = $("sup-type").value;
-  const payload = {
-    uid: state.user.uid,
-    userName: state.userDoc?.name || state.user.displayName || "قارئ ص",
-    userEmail: normalizeEmail(state.user.email),
-    type,
-    subject: $("sup-subject").value.trim(),
-    message: $("sup-message").value.trim(),
-    contact: $("sup-contact").value.trim(),
-    authorName: type === "author_update" ? $("sup-author-name").value.trim() : "",
-    bio: type === "author_update" ? $("sup-author-bio").value.trim() : "",
-    socialUrl: type === "author_update" ? $("sup-author-social").value.trim() : "",
-    photoUrl: type === "author_update" ? $("sup-photo-data").value.trim() : "",
-    status: "open",
-    adminReply: "",
-    createdAt: serverTimestamp()
-  };
-
   try {
-    await addDoc(collection(db, "supportTickets"), payload);
+    await addDoc(collection(db, "supportTickets"), {
+      uid: state.user.uid,
+      userName: state.userDoc?.name || state.user.displayName || "قارئ ص",
+      userEmail: normalizeEmail(state.user.email),
+      type,
+      subject: $("sup-subject").value.trim(),
+      message: $("sup-message").value.trim(),
+      contact: $("sup-contact").value.trim(),
+      authorName: type === "author_update" ? $("sup-author-name").value.trim() : "",
+      bio: type === "author_update" ? $("sup-author-bio").value.trim() : "",
+      socialUrl: type === "author_update" ? $("sup-author-social").value.trim() : "",
+      photoUrl: type === "author_update" ? $("sup-photo-data").value.trim() : "",
+      status: "open",
+      adminReply: "",
+      createdAt: serverTimestamp()
+    });
     closeAllModals();
     await syncUserCloudData(state.user);
     showToast("تم إرسال طلبك بنجاح ✓", "ستصلك الإجابة في مركز الدعم فور مراجعة الإدارة.", "success", 4000);
@@ -3836,20 +3381,37 @@ async function handleSubmitSupportTicket(e) {
 }
 
 /* ==========================================================================
-   15. جلب ملفات الكتب المحمية (ودعم المعاينة المجانية) والحفظ الأوفلاين
+   14. جلب ملفات الكتب + التحميل الذكي القابل للاستئناف (%) لحفظ الكتب أوفلاين
    ========================================================================== */
+
+async function resolveBookEndpointAndHeaders(book, previewPct = 0) {
+  const partner = getPartnerById(book.partnerId);
+  const headers = {};
+  if (state.user) {
+    const token = await state.user.getIdToken();
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  const bridgeBase = (partner?.bridgeUrl || getSaadBridgeUrl()).replace(/\/+$/, "");
+  let endpoint = String(book.fileUrl || "").trim();
+  if (!endpoint && bridgeBase) {
+    endpoint = `${bridgeBase}/read?bookId=${encodeURIComponent(book.externalId || book.id)}${previewPct > 0 ? "&preview=1" : ""}`;
+  }
+  return { endpoint, headers: endpoint.startsWith(bridgeBase) ? headers : {} };
+}
 
 async function fetchBookBuffer(book, previewPct = 0) {
   if (book.isLocal) {
-    const rec = await VaultDB.getLocal(book.id);
-    if (!rec?.buffer) throw new Error("تعذّر قراءة ملف الكتاب من ذاكرة الجهاز.");
-    return { buffer: rec.buffer, format: rec.format || book.format || "pdf", previewPercent: 0 };
+    const rec = await Vault.getLocal(book.id);
+    const buf = await Vault.readFileBuffer(rec);
+    if (!buf) throw new Error("تعذّر قراءة ملف الكتاب من ذاكرة الجهاز.");
+    return { buffer: buf, format: rec.format || book.format || "pdf", previewPercent: 0 };
   }
 
   if (!previewPct) {
-    const cached = await VaultDB.getOffline(book.id).catch(() => null);
-    if (cached?.buffer) {
-      return { buffer: cached.buffer, format: cached.format || book.format || "pdf", previewPercent: 0 };
+    const cached = await Vault.getOffline(book.id).catch(() => null);
+    if (cached) {
+      const buf = await Vault.readFileBuffer(cached);
+      if (buf) return { buffer: buf, format: cached.format || book.format || "pdf", previewPercent: 0 };
     }
   }
 
@@ -3857,21 +3419,10 @@ async function fetchBookBuffer(book, previewPct = 0) {
     throw new Error("أنت في وضع الأوفلاين وهذا الكتاب غير محفوظ في خزنتك المحلية.");
   }
 
-  const partner = getPartnerById(book.partnerId);
-  const headers = {};
-  if (state.user) {
-    const token = await state.user.getIdToken();
-    headers["Authorization"] = `Bearer ${token}`;
-  }
-
-  let endpoint = String(book.fileUrl || "").trim();
-  const bridgeBase = (partner?.bridgeUrl || getSaadBridgeUrl()).replace(/\/+$/, "");
-  if (!endpoint && bridgeBase) {
-    endpoint = `${bridgeBase}/read?bookId=${encodeURIComponent(book.externalId || book.id)}${previewPct > 0 ? "&preview=1" : ""}`;
-  }
+  const { endpoint, headers } = await resolveBookEndpointAndHeaders(book, previewPct);
   if (!endpoint) throw new Error("لم يُربط ملف رقمي لهذا الكتاب بعد.");
 
-  const res = await fetch(endpoint, { headers: endpoint.startsWith(bridgeBase) ? headers : {} });
+  const res = await fetch(endpoint, { headers });
   if (!res.ok) {
     const errJson = await res.json().catch(() => null);
     throw new Error(errJson?.error || `تعذّر تحميل الكتاب (رمز ${res.status})`);
@@ -3885,16 +3436,52 @@ async function fetchBookBuffer(book, previewPct = 0) {
   return { buffer, format, previewPercent: serverPrev || previewPct };
 }
 
-async function downloadBookToOfflineVault(book) {
-  const { buffer, format } = await fetchBookBuffer(book, 0);
-  await VaultDB.putOffline({ id: book.id, format, size: buffer.byteLength, cachedAt: Date.now(), buffer });
-  await loadVaultIndex();
-  renderLibraryView();
-  showToast("تم الحفظ بدون إنترنت ✓", `«${book.title}» جاهز للقراءة في أي وقت.`, "success");
+async function toggleBookOfflineDownload(book) {
+  if (!book || book.isLocal) return;
+  if (!requireSignedIn("حفظ الكتب للقراءة بدون إنترنت")) return;
+
+  const taskId = `book_${book.id}`;
+  const existing = SaadDownloader.getTask(taskId);
+
+  if (state.offlineIds.has(book.id)) {
+    return askAction("إزالة النسخة الأوفلاين", `هل تريد حذف النسخة المحفوظة بدون إنترنت من كتاب «${book.title}»؟`, "إزالة", async () => {
+      await Vault.deleteOffline(book.id);
+      await loadVaultIndex();
+      renderLibraryView();
+      if (state.activeView === "book" && state.activeBookId === book.id) openBookPage(book.id, false);
+      showToast("أُزيلت النسخة الأوفلاين", "", "info", 2000);
+    }, "delete_outline");
+  }
+
+  if (existing?.status === "downloading") {
+    await SaadDownloader.pause(taskId);
+    showToast(`توقف حفظ الكتاب عند ${existing.percent}%`, "يمكنك الاستئناف من نفس النقطة لاحقاً.", "info", 2400);
+    return;
+  }
+
+  if (isEffectiveOffline()) {
+    return showToast("لا يوجد اتصال بالإنترنت", "اتصل بالشبكة لحفظ الكتاب.", "warning");
+  }
+
+  try {
+    const { endpoint, headers } = await resolveBookEndpointAndHeaders(book, 0);
+    if (!endpoint) throw new Error("لم يُربط ملف رقمي لهذا الكتاب بعد.");
+    const ext = book.format === "epub" ? "epub" : "pdf";
+    await SaadDownloader.startOrResume({
+      id: taskId,
+      url: endpoint,
+      kind: "book",
+      relativePath: `offline_books/${book.id}.${ext}`,
+      headers,
+      meta: { id: book.id, title: book.title, format: ext }
+    });
+  } catch (err) {
+    showToast("تعذّر بدء الحفظ", err.message, "error");
+  }
 }
 
 /* ==========================================================================
-   16. القارئ الاحترافي (طبقة النص الرسمية لـ PDF لتظليل كلمات عربية متصلة)
+   15. القارئ الاحترافي (PDF بطبقة النص الرسمية + EPUB)
    ========================================================================== */
 
 function clearHudTimer() {
@@ -3966,12 +3553,8 @@ function showPreviewLockOverlay() {
   const partner = getPartnerById(r.book?.partnerId);
   $("reader-preview-lock-msg").textContent = `وصلت إلى حد المعاينة المجانية (${r.previewPercent}%). اشترك لدى ${partner?.name || "المكتبة"} أو فعّل عضوية ص Pro لإكمال الكتاب بالكامل.`;
   const siteBtn = $("btn-preview-lock-site");
-  if (partner?.websiteUrl) {
-    siteBtn.href = partner.websiteUrl;
-    siteBtn.classList.remove("hidden");
-  } else {
-    siteBtn.classList.add("hidden");
-  }
+  if (partner?.websiteUrl) { siteBtn.href = partner.websiteUrl; siteBtn.classList.remove("hidden"); }
+  else siteBtn.classList.add("hidden");
   $("reader-preview-lock")?.classList.remove("hidden");
 }
 
@@ -4096,16 +3679,12 @@ function closeBookReader() {
   if (state.activeView === "book" && state.activeBookId) openBookPage(state.activeBookId, false);
 }
 
-/* --- 16.1 محرك PDF المحسّن (طبقة نص رسمية متصلة للكلمات العربية + عمل أوفلاين كامل) --- */
 async function initPdfReader(book, buffer, jumpTarget) {
   const pdfjs = await ensurePdfEngine();
   const viewer = $("pdf-viewer");
   viewer.classList.remove("hidden");
 
-  const docOpts = {
-    data: buffer.slice(0),
-    useSystemFonts: true
-  };
+  const docOpts = { data: buffer.slice(0), useSystemFonts: true };
   if (!isEffectiveOffline()) {
     docOpts.cMapUrl = PDF_CMAP_URL;
     docOpts.cMapPacked = true;
@@ -4143,8 +3722,7 @@ function detectCenterPdfPage() {
     const s = slots[i];
     const r = s.getBoundingClientRect();
     if (r.bottom < vRect.top - 200 || r.top > vRect.bottom + 200) continue;
-    const mid = (r.top + r.bottom) / 2;
-    const dist = Math.abs(mid - centerY);
+    const dist = Math.abs(((r.top + r.bottom) / 2) - centerY);
     if (dist < minDist) {
       minDist = dist;
       closestPage = Number(s.dataset.pdfPageNum) || closestPage;
@@ -4243,7 +3821,6 @@ async function renderPdfPageIntoSlot(pageNum, slot, maxWidthOverride = null) {
 
     await page.render({ canvasContext: ctx, viewport: vp }).promise;
 
-    // استخدام عارض طبقة النص الرسمي لـ PDF.js لدمج الحروف العربية في كلمات وجمل متصلة
     const textLayer = document.createElement("div");
     textLayer.className = "pdf-text-layer";
     textLayer.style.width = canvas.style.width;
@@ -4259,18 +3836,17 @@ async function renderPdfPageIntoSlot(pageNum, slot, maxWidthOverride = null) {
     try {
       const textContent = await page.getTextContent({ includeMarkedContent: false });
       if (textContent?.items?.length && typeof window.pdfjsLib?.renderTextLayer === "function") {
-        const task = window.pdfjsLib.renderTextLayer({
+        await window.pdfjsLib.renderTextLayer({
           textContentSource: textContent,
           container: textLayer,
           viewport: cssVp,
           textDivs: []
-        });
-        await task.promise;
+        }).promise;
         const endDiv = document.createElement("div");
         endDiv.className = "endOfContent";
         textLayer.appendChild(endDiv);
       }
-    } catch { /* fallback to canvas only for scanned PDFs */ }
+    } catch { /* scanned pdf */ }
 
     r.pdfRenderedPages.add(pageNum);
   } finally {
@@ -4306,21 +3882,12 @@ function syncPdfProgressState() {
 
   if (r.previewPercent > 0) {
     const maxAllowed = Math.max(1, Math.ceil((r.previewPercent / 100) * r.pdfTotal));
-    if (r.pdfPage > maxAllowed) {
-      showPreviewLockOverlay();
-      return;
-    }
+    if (r.pdfPage > maxAllowed) { showPreviewLockOverlay(); return; }
   }
 
   updateReaderProgressUI();
   updateReaderBookmarkIcon();
-
-  persistBookProgress(r.book, {
-    page: r.pdfPage,
-    totalPages: r.pdfTotal,
-    percent: r.percent,
-    chapterTitle: r.currentChapterTitle
-  });
+  persistBookProgress(r.book, { page: r.pdfPage, totalPages: r.pdfTotal, percent: r.percent, chapterTitle: r.currentChapterTitle });
 
   if (r.pdfPage === r.pdfTotal && r.pdfTotal > 2 && r.completionShownForId !== r.book.id && r.sessionPagesTurned > 0 && !r.previewPercent) {
     r.completionShownForId = r.book.id;
@@ -4328,7 +3895,6 @@ function syncPdfProgressState() {
   }
 }
 
-/* --- 16.2 محرك EPUB --- */
 async function initEpubReader(book, buffer, jumpTarget) {
   await ensureEpubEngine();
   const viewer = $("epub-viewer");
@@ -4356,11 +3922,11 @@ async function initEpubReader(book, buffer, jumpTarget) {
   rendition.hooks.content.register((contents) => {
     const docEl = contents.document;
     const head = docEl.head;
-    if (head && !isEffectiveOffline() && !docEl.getElementById("saad-reader-fonts")) {
+    if (head && !docEl.getElementById("saad-reader-fonts")) {
       const link = docEl.createElement("link");
       link.id = "saad-reader-fonts";
       link.rel = "stylesheet";
-      link.href = "https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Readex+Pro:wght@400;600&family=Tajawal:wght@400;700&display=swap";
+      link.href = `${window.location.origin}/fonts/local-fonts.css`;
       head.appendChild(link);
     }
 
@@ -4413,20 +3979,11 @@ async function initEpubReader(book, buffer, jumpTarget) {
     }
 
     state.reader.percent = Math.min(100, Math.max(0, pct));
-
-    if (state.reader.previewPercent > 0 && state.reader.percent > state.reader.previewPercent) {
-      showPreviewLockOverlay();
-      return;
-    }
+    if (state.reader.previewPercent > 0 && state.reader.percent > state.reader.previewPercent) { showPreviewLockOverlay(); return; }
 
     updateReaderProgressUI();
     updateReaderBookmarkIcon();
-
-    persistBookProgress(book, {
-      cfi: state.reader.currentCfi,
-      percent: state.reader.percent,
-      chapterTitle: state.reader.currentChapterTitle
-    });
+    persistBookProgress(book, { cfi: state.reader.currentCfi, percent: state.reader.percent, chapterTitle: state.reader.currentChapterTitle });
 
     if (state.reader.percent >= 97 && state.reader.completionShownForId !== book.id && state.reader.sessionPagesTurned > 1 && !state.reader.previewPercent) {
       state.reader.completionShownForId = book.id;
@@ -4480,13 +4037,9 @@ function readerNextPage() {
       if (state.prefs.readerMode === "scroll") {
         $("pdf-pages-container")?.querySelector(`[data-pdf-page-num="${r.pdfPage}"]`)?.scrollIntoView({ behavior: "smooth" });
         syncPdfProgressState();
-      } else {
-        renderPdfPaginatedView();
-      }
+      } else renderPdfPaginatedView();
     }
-  } else {
-    r.rendition?.next();
-  }
+  } else r.rendition?.next();
 }
 
 function readerPrevPage() {
@@ -4500,22 +4053,16 @@ function readerPrevPage() {
       if (state.prefs.readerMode === "scroll") {
         $("pdf-pages-container")?.querySelector(`[data-pdf-page-num="${r.pdfPage}"]`)?.scrollIntoView({ behavior: "smooth" });
         syncPdfProgressState();
-      } else {
-        renderPdfPaginatedView();
-      }
+      } else renderPdfPaginatedView();
     }
-  } else {
-    r.rendition?.prev();
-  }
+  } else r.rendition?.prev();
 }
 
 function updateReaderProgressUI() {
   const r = state.reader;
   const pct = Math.min(100, Math.max(0, Number(r.percent) || 0));
   $("reader-scrubber").value = pct;
-  $("reader-achievement-text").textContent = r.format === "pdf"
-    ? `${pct}% · صفحة ${r.pdfPage} من ${r.pdfTotal}`
-    : `${pct}%`;
+  $("reader-achievement-text").textContent = r.format === "pdf" ? `${pct}% · صفحة ${r.pdfPage} من ${r.pdfTotal}` : `${pct}%`;
 
   const timerEl = $("reader-timer-label");
   if (timerEl) {
@@ -4571,7 +4118,7 @@ async function saveHighlight(color = "amber", note = "", manualText = "") {
   if (state.user && !isEffectiveOffline()) {
     setDoc(doc(db, "users", state.user.uid, "highlights", id), { ...item, createdAt: serverTimestamp() }).catch(() => {});
   }
-  showToast("تم حفظ التظليل", "", "success", 2000);
+  showToast("تم حفظ التظليل ✓", "", "success", 2000);
 }
 
 async function toggleCurrentBookmark() {
@@ -4605,7 +4152,7 @@ async function toggleCurrentBookmark() {
     setDoc(doc(db, "users", state.user.uid, "bookmarks", id), { ...bm, createdAt: serverTimestamp() }).catch(() => {});
   }
   updateReaderBookmarkIcon();
-  showToast("حُفظت الإشارة المرجعية", bm.label, "success", 2000);
+  showToast("حُفظت الإشارة المرجعية ✓", bm.label, "success", 2000);
 }
 
 function updateReaderBookmarkIcon() {
@@ -4650,9 +4197,7 @@ async function runAntiSpoilerSearch(queryText) {
         const page = await r.pdfDoc.getPage(p);
         const content = await page.getTextContent();
         const raw = content.items.map((it) => it.str).join(" ");
-        if (normalizeArabic(raw).includes(qNorm)) {
-          matches.push({ excerpt: raw.slice(0, 140), page: p, label: `صفحة ${p}` });
-        }
+        if (normalizeArabic(raw).includes(qNorm)) matches.push({ excerpt: raw.slice(0, 140), page: p, label: `صفحة ${p}` });
         if (matches.length >= 35) break;
       }
     }
@@ -4661,15 +4206,8 @@ async function runAntiSpoilerSearch(queryText) {
     return;
   }
 
-  statusEl.textContent = matches.length
-    ? `تم العثور على ${matches.length} نتيجة${antiSpoiler ? " (ضمن ما قرأته فقط)" : ""}.`
-    : "لا توجد نتائج مطابقة.";
-
-  resEl.innerHTML = matches.map((m, idx) => `
-    <button type="button" class="toc-item" data-search-jump="${idx}">
-      <strong>${escapeHtml(m.label)}</strong>
-      <span class="toc-item-sub">${escapeHtml(m.excerpt)}</span>
-    </button>`).join("");
+  statusEl.textContent = matches.length ? `تم العثور على ${matches.length} نتيجة${antiSpoiler ? " (ضمن ما قرأته فقط)" : ""}.` : "لا توجد نتائج مطابقة.";
+  resEl.innerHTML = matches.map((m, idx) => `<button type="button" class="toc-item" data-search-jump="${idx}"><strong>${escapeHtml(m.label)}</strong><span class="toc-item-sub">${escapeHtml(m.excerpt)}</span></button>`).join("");
 
   $$("[data-search-jump]", resEl).forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -4682,9 +4220,7 @@ async function runAntiSpoilerSearch(queryText) {
         if (state.prefs.readerMode === "scroll") {
           $("pdf-pages-container")?.querySelector(`[data-pdf-page-num="${target.page}"]`)?.scrollIntoView({ behavior: "smooth" });
           syncPdfProgressState();
-        } else {
-          renderPdfPaginatedView();
-        }
+        } else renderPdfPaginatedView();
       }
     });
   });
@@ -4695,19 +4231,12 @@ function openTocModal() {
   if (!r.book) return;
   const chapEl = $("toc-chapters-list");
   if (r.toc.length) {
-    chapEl.innerHTML = r.toc.map((t, idx) => `
-      <button type="button" class="toc-item" data-toc-idx="${idx}" style="padding-right:${12 + (t.depth || 0) * 14}px;">
-        <strong class="safe-text">${escapeHtml(t.label || `فصل ${idx + 1}`)}</strong>
-      </button>`).join("");
+    chapEl.innerHTML = r.toc.map((t, idx) => `<button type="button" class="toc-item" data-toc-idx="${idx}" style="padding-right:${12 + (t.depth || 0) * 14}px;"><strong class="safe-text">${escapeHtml(t.label || `فصل ${idx + 1}`)}</strong></button>`).join("");
   } else if (r.format === "pdf") {
     let html = "";
-    for (let p = 1; p <= Math.min(r.pdfTotal, 400); p++) {
-      html += `<button type="button" class="toc-item" data-toc-pdf-page="${p}"><strong>صفحة ${p}</strong></button>`;
-    }
+    for (let p = 1; p <= Math.min(r.pdfTotal, 400); p++) html += `<button type="button" class="toc-item" data-toc-pdf-page="${p}"><strong>صفحة ${p}</strong></button>`;
     chapEl.innerHTML = html;
-  } else {
-    chapEl.innerHTML = `<p class="field-hint" style="text-align:center;padding:16px;">لا يوجد فهرس فصول مدمج.</p>`;
-  }
+  } else chapEl.innerHTML = `<p class="field-hint" style="text-align:center;padding:16px;">لا يوجد فهرس فصول مدمج.</p>`;
 
   const bms = state.bookmarks.filter((b) => b.bookId === r.book.id);
   $("toc-bookmarks-list").innerHTML = bms.length
@@ -4728,9 +4257,7 @@ function openCompletionModal(book) {
   $("comp-rate-box").classList.toggle("hidden", Boolean(book.isLocal) || isCurr || isEffectiveOffline());
   paintStarPicker($("comp-star-picker"), 5);
   let chosenStars = 5;
-  $$("[data-cstar]").forEach((b) => {
-    b.onclick = () => { chosenStars = Number(b.dataset.cstar) || 5; paintStarPicker($("comp-star-picker"), chosenStars); };
-  });
+  $$("[data-cstar]").forEach((b) => { b.onclick = () => { chosenStars = Number(b.dataset.cstar) || 5; paintStarPicker($("comp-star-picker"), chosenStars); }; });
   $("btn-comp-open-review").onclick = async () => {
     closeAllModals();
     await submitBookRating(book, chosenStars, "");
@@ -4741,7 +4268,7 @@ function openCompletionModal(book) {
 }
 
 /* ==========================================================================
-   17. استوديو الصوتيات الهادئة (AudioBuffer Loop)
+   16. استوديو الصوتيات الهادئة ومؤقت النوم
    ========================================================================== */
 
 const AudioStudio = (() => {
@@ -4815,9 +4342,7 @@ const AudioStudio = (() => {
     if (!entry) return;
     try {
       if (ctx) entry.gain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.08);
-      setTimeout(() => {
-        try { entry.src.stop(); entry.src.disconnect(); entry.gain.disconnect(); } catch { /* ignore */ }
-      }, 240);
+      setTimeout(() => { try { entry.src.stop(); entry.src.disconnect(); entry.gain.disconnect(); } catch { /* ignore */ } }, 240);
     } catch { /* ignore */ }
     natureNodes[kind] = null;
     syncIndicators();
@@ -4909,7 +4434,7 @@ const AudioStudio = (() => {
           clearInterval(sleepInterval); sleepInterval = null;
           ["rain", "wind", "fire"].forEach(stopNature);
           player.pause();
-          PodcastPlayer.pause();
+          PodcastCtrl.pause();
           badge?.classList.add("hidden");
           showToast("انتهى مؤقت النوم", "أُوقفت الصوتيات والبودكاست بهدوء.", "info");
         }
@@ -4921,7 +4446,7 @@ const AudioStudio = (() => {
 })();
 
 /* ==========================================================================
-   18. النوافذ، الملفات الشخصية، الدخول الأصلي بـ Google، وزر الرجوع في أندرويد
+   17. النوافذ، الإشعارات، الدخول السريع بـ Google، وزر الرجوع في أندرويد
    ========================================================================== */
 
 function openModal(id) {
@@ -4935,7 +4460,10 @@ function openModal(id) {
   dialog.classList.remove("hidden");
 }
 
-function closeAllModals() {
+function closeAllModals(force = false) {
+  if (!force && state.updateInfo?.force && !$("modal-app-update")?.classList.contains("hidden")) {
+    return;
+  }
   const backdrop = $("modal-backdrop");
   if (!backdrop) return;
   $$(".modal-dialog", backdrop).forEach((d) => d.classList.add("hidden"));
@@ -4984,26 +4512,42 @@ function openDevicesModal(maxLimit = null, customMsg = "") {
 }
 
 function openNotificationsModal() {
-  $("notifications-list").innerHTML = state.newReleases.length
-    ? state.newReleases.map((b) => `
-        <button type="button" class="search-res-item" data-open-book-page="${escapeHtml(b.id)}">
-          ${b.coverUrl ? `<img src="${escapeHtml(b.coverUrl)}" class="search-res-thumb" alt="">` : `<div class="search-res-thumb">${escapeHtml((b.title || "ص").slice(0, 1))}</div>`}
-          <div style="flex:1;min-width:0;">
-            <strong class="safe-text" style="display:block;font-size:0.86rem;">إصدار جديد: ${escapeHtml(b.title)}</strong>
-            <span class="field-hint">${escapeHtml(b.authorName || getPartnerById(b.partnerId)?.name || "")} · ${escapeHtml(formatDateAr(b.createdAtMs))}</span>
-          </div>
-        </button>`).join("")
-    : `<p class="field-hint" style="text-align:center;padding:18px;">لا توجد إصدارات جديدة من المكتبات والمؤلفين الذين تتابعهم حالياً.</p>`;
+  const adminNotifs = getRelevantAdminNotifications();
+  const latestId = adminNotifs[0]?.id || state.newReleases[0]?.id || "";
+  if (latestId) localStorage.setItem(LS_KEYS.seenNotifId, latestId);
   $("notifs-dot")?.classList.add("hidden");
+
+  let html = "";
+  adminNotifs.forEach((n) => {
+    html += `
+      <button type="button" class="search-res-item" data-open-notif-type="${escapeHtml(n.openType || "app")}" data-open-notif-id="${escapeHtml(n.openId || "")}">
+        <span class="ms-icon" style="color:var(--brand);">campaign</span>
+        <div style="flex:1;min-width:0;">
+          <strong class="safe-text" style="display:block;font-size:0.86rem;">${escapeHtml(n.title || "إشعار من ص")}</strong>
+          <span class="field-hint" style="display:block;">${escapeHtml(n.body || "")}</span>
+          <span class="field-hint">${escapeHtml(formatDateAr(n.createdAtMs))}</span>
+        </div>
+      </button>`;
+  });
+
+  state.newReleases.forEach((b) => {
+    html += `
+      <button type="button" class="search-res-item" data-open-book-page="${escapeHtml(b.id)}">
+        ${b.coverUrl ? `<img src="${escapeHtml(b.coverUrl)}" class="search-res-thumb" alt="">` : `<div class="search-res-thumb">${escapeHtml((b.title || "ص").slice(0, 1))}</div>`}
+        <div style="flex:1;min-width:0;">
+          <strong class="safe-text" style="display:block;font-size:0.86rem;">إصدار جديد: ${escapeHtml(b.title)}</strong>
+          <span class="field-hint">${escapeHtml(b.authorName || getPartnerById(b.partnerId)?.name || "")} · ${escapeHtml(formatDateAr(b.createdAtMs))}</span>
+        </div>
+      </button>`;
+  });
+
+  $("notifications-list").innerHTML = html || `<p class="field-hint" style="text-align:center;padding:18px;">لا توجد إشعارات أو إصدارات جديدة حالياً.</p>`;
   openModal("modal-notifications");
 }
 
 async function handleRedeemCode(e) {
   e.preventDefault();
-  if (!state.user) {
-    showToast("سجّل الدخول أولاً", "لتفعيل رمز الهدية على حسابك.", "warning");
-    return triggerGoogleLogin();
-  }
+  if (!requireSignedIn("تفعيل أكواد الهدايا والاشتراك")) return;
   const code = $("input-redeem-code").value.trim().toUpperCase();
   if (!code) return;
 
@@ -5043,7 +4587,7 @@ async function handleRedeemCode(e) {
   }
 }
 
-// تسجيل دخول Google الأصلي في أندرويد (يختار من حسابات الهاتف مباشرة بلمسة واحدة)
+// تسجيل الدخول بحساب Google (يقرأ Web Client ID من التطبيق ومن السحابة، مع معالجة واضحة لرمز 10)
 async function triggerGoogleLogin() {
   if (isEffectiveOffline()) {
     return showToast("لا يوجد اتصال بالإنترنت", "اتصل بالإنترنت لتسجيل الدخول ومزامنة مكتبتك.", "warning");
@@ -5063,7 +4607,16 @@ async function triggerGoogleLogin() {
       }
     } catch (err) {
       const msg = String(err?.message || "");
-      if (/cancel/i.test(msg)) return;
+      if (/CANCELLED|cancel/i.test(msg)) return;
+      if (/10/.test(msg)) {
+        showToast(
+          "يتطلب ضبط Web Client ID في Firebase",
+          "تأكد من إضافة بصمة SHA-1 و Web Client ID الصحيح (من قسم Web SDK) في إعدادات المشروع ثم أعد المحاولة.",
+          "warning",
+          5200
+        );
+        return;
+      }
       if (!/NOT_CONFIGURED/i.test(msg)) {
         showToast("تعذّر تسجيل الدخول السريع", msg || "حاول مجدداً.", "warning", 3500);
         return;
@@ -5085,15 +4638,16 @@ async function triggerGoogleLogin() {
 }
 
 function handleHardwareBackButton() {
+  if (!$("podcast-episode-sheet")?.classList.contains("hidden")) {
+    PodcastCtrl.closeEpisodeSheet();
+    return;
+  }
   if (!$("modal-backdrop")?.classList.contains("hidden")) {
     closeAllModals();
     return;
   }
   if (state.reader.open) {
-    if (!$("reader-selection-bar")?.classList.contains("hidden")) {
-      hideSelectionBar();
-      return;
-    }
+    if (!$("reader-selection-bar")?.classList.contains("hidden")) { hideSelectionBar(); return; }
     closeBookReader();
     return;
   }
@@ -5102,18 +4656,11 @@ function handleHardwareBackButton() {
     $("podcasts-home-panel")?.classList.remove("hidden");
     return;
   }
-  if (state.navStack.length > 1) {
-    navigateBack();
-    return;
-  }
-  if (state.activeView !== "library") {
-    navigateToView("library", true);
-    return;
-  }
+  if (state.navStack.length > 1) { navigateBack(); return; }
+  if (state.activeView !== "library") { navigateToView("library", true); return; }
   const now = Date.now();
-  if (now - state.lastBackTapMs < 2000) {
-    getNativePlugins().App?.exitApp?.();
-  } else {
+  if (now - state.lastBackTapMs < 2000) getNativePlugins().App?.exitApp?.();
+  else {
     state.lastBackTapMs = now;
     showToast("اضغط زر الرجوع مرة أخرى للخروج", "", "info", 1800);
   }
@@ -5131,7 +4678,13 @@ function setupNativeAndroidBridge() {
     });
   }
 
-  // توجيه الروابط الخارجية (واتساب، دور النشر، ترجمة جوجل) لمتصفح النظام
+  const PushPlugin = getNativePlugin("SaadPush");
+  if (PushPlugin?.addListener) {
+    PushPlugin.addListener("pushAction", (ev) => {
+      if (ev?.openType) navigateByActionTarget(ev.openType, ev.openId || "");
+    });
+  }
+
   document.addEventListener("click", (e) => {
     const a = e.target.closest('a[target="_blank"]');
     if (!a || !a.href || a.href.startsWith("mailto:") || a.href.startsWith("tel:")) return;
@@ -5140,35 +4693,96 @@ function setupNativeAndroidBridge() {
   });
 }
 
+function navigateByActionTarget(type, id = "") {
+  const t = String(type || "").toLowerCase();
+  if (!t || t === "app") return;
+  if (t === "update") return checkAppUpdateAvailable(true);
+  if (t === "partners-policy" || t === "policy") return openLegalModal("partners");
+  if (t === "book" && id) return openBookPage(id);
+  if (t === "partner" && id) return openProviderPage(id);
+  if (t === "author" && id) return openAuthorPage(id);
+  if (t === "podcasts" || t === "podcast") {
+    navigateToView("podcasts", true);
+    if (id) PodcastCtrl.search(id);
+  }
+}
+
 function handleIncomingDeepLink(urlStr = window.location.href) {
   try {
     const u = new URL(urlStr);
     let type = (u.searchParams.get("openType") || u.searchParams.get("type") || "").toLowerCase();
     let id = u.searchParams.get("openId") || u.searchParams.get("id") || "";
-
     if (!type && u.pathname.startsWith("/go/")) {
       const parts = u.pathname.split("/").filter(Boolean);
       type = (parts[1] || "").toLowerCase();
       id = decodeURIComponent(parts.slice(2).join("/"));
     }
-    if (!type || type === "app") return;
-
-    if (type === "partners-policy" || type === "policy") return openLegalModal("partners");
-    if (type === "book" && id) return openBookPage(id);
-    if (type === "partner" && id) return openProviderPage(id);
-    if (type === "author" && id) return openAuthorPage(id);
-    if (type === "podcast") {
-      navigateToView("podcasts", true);
-      if (id) searchPodcasts(id);
-    }
+    navigateByActionTarget(type, id);
   } catch { /* ignore */ }
 }
 
 /* ==========================================================================
-   19. ربط كافة الأحداث والتفاعلات
+   18. ربط كافة الأحداث والتفاعلات ومستمعي التحميل المئوي
    ========================================================================== */
 
 function bindEvents() {
+  PodcastCtrl.bindUI();
+
+  // تحديث واجهة تحميل الكتب وتحديث الـ APK لحظياً بالنسبة المئوية
+  SaadDownloader.subscribe((task) => {
+    if (!task) return;
+    if (task.id === "app_update_apk") {
+      syncUpdateModalProgress(task);
+      if (task.status === "done") {
+        showToast("اكتمل تحميل التحديث 100% ✓", "جاري فتح نافذة التثبيت...", "success", 3200);
+        triggerNativeApkInstall(task.relativePath);
+      }
+      return;
+    }
+    if (task.id?.startsWith("book_")) {
+      const bid = task.id.slice(5);
+      if (task.status === "done") {
+        loadVaultIndex().then(() => {
+          renderLibraryView();
+          if (state.activeView === "book" && state.activeBookId === bid) openBookPage(bid, false);
+          showToast("اكتمل حفظ الكتاب أوفلاين 100% ✓", task.meta?.title || "", "success", 2800);
+        });
+      } else if (state.activeView === "book" && state.activeBookId === bid) {
+        const btn = $("btn-bp-offline-action");
+        if (btn) {
+          if (task.status === "downloading") {
+            btn.className = "btn btn-primary btn-sm";
+            btn.innerHTML = `<span class="ms-icon">pause</span><span dir="ltr">جاري الحفظ ${task.percent}%</span>`;
+          } else if (task.status === "paused") {
+            btn.className = "btn btn-soft btn-sm";
+            btn.innerHTML = `<span class="ms-icon">play_arrow</span><span>استئناف ${task.percent}%</span>`;
+          }
+        }
+      }
+    }
+  });
+
+  // مشاركة الملف المحلي باسمه المعدّل في «ص» (أيقونة فقط)
+  $("btn-book-share-local")?.addEventListener("click", async () => {
+    const b = findBookById(state.activeBookId);
+    if (!b?.isLocal) return;
+    try {
+      await Vault.shareLocalBook(b);
+    } catch (err) {
+      if (err?.name !== "AbortError") showToast("تعذّرت مشاركة الملف", err.message, "error");
+    }
+  });
+
+  // التحديث الذاتي للتطبيق
+  $("btn-check-app-update")?.addEventListener("click", async () => {
+    if (isEffectiveOffline()) return showToast("لا يوجد اتصال بالإنترنت", "اتصل بالشبكة للتحقق من وجود تحديثات.", "warning");
+    showToast("جاري التحقق من آخر إصدار...", "", "info", 1500);
+    await loadAppSettingsAndCatalog();
+    checkAppUpdateAvailable(true);
+  });
+  $("btn-upd-start")?.addEventListener("click", handleAppUpdateAction);
+  $("btn-upd-later")?.addEventListener("click", () => closeAllModals());
+
   $("btn-accept-terms")?.addEventListener("click", () => {
     localStorage.setItem(LS_KEYS.termsAccepted, "1");
     $("terms-gate-overlay")?.classList.add("hidden");
@@ -5209,9 +4823,7 @@ function bindEvents() {
     showToast("تمت العودة للوضع المتصل", "", "success", 2000);
   });
 
-  $$(".dock-btn[data-dock-view]").forEach((btn) => {
-    btn.addEventListener("click", () => navigateToView(btn.dataset.dockView, true));
-  });
+  $$(".dock-btn[data-dock-view]").forEach((btn) => btn.addEventListener("click", () => navigateToView(btn.dataset.dockView, true)));
 
   $("btn-lib-import")?.addEventListener("click", () => $("input-import-book")?.click());
   $("input-import-book")?.addEventListener("change", (e) => { handleImportLocalFiles(e.target.files); e.target.value = ""; });
@@ -5221,23 +4833,23 @@ function bindEvents() {
 
   $$("[data-lib-filter]").forEach((btn) => btn.addEventListener("click", () => { state.libFilter = btn.dataset.libFilter; renderLibraryView(); }));
   $$(".display-btn[data-display-mode]").forEach((btn) => btn.addEventListener("click", () => { state.prefs.displayMode = btn.dataset.displayMode; persistPrefs(); renderLibraryView(); }));
-
   $$("[data-disc-filter]").forEach((btn) => btn.addEventListener("click", () => { state.discFilter = btn.dataset.discFilter; renderDiscoverView(); }));
 
-  $("btn-podcast-search-go")?.addEventListener("click", () => searchPodcasts($("podcast-search-input")?.value));
-  $("podcast-search-input")?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); searchPodcasts(e.target.value); } });
+  // أحداث البودكاست
+  $("btn-podcast-search-go")?.addEventListener("click", () => PodcastCtrl.search($("podcast-search-input")?.value));
+  $("podcast-search-input")?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); PodcastCtrl.search(e.target.value); } });
   $$("[data-pod-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.podcasts.activeTab = btn.dataset.podTab;
-      if (state.podcasts.activeTab === "arabic" || state.podcasts.activeTab === "global") loadPodcastCatalog(state.podcasts.activeTab);
-      else renderPodcastsView();
+      if (state.podcasts.activeTab === "arabic" || state.podcasts.activeTab === "global") PodcastCtrl.loadCatalog(state.podcasts.activeTab);
+      else PodcastCtrl.renderView();
     });
   });
   $("btn-podcast-back")?.addEventListener("click", () => {
     $("podcast-detail-panel")?.classList.add("hidden");
     $("podcasts-home-panel")?.classList.remove("hidden");
   });
-  $("btn-pod-follow")?.addEventListener("click", () => toggleFollowPodcast(state.podcasts.activeShow));
+  $("btn-pod-follow")?.addEventListener("click", () => PodcastCtrl.toggleFollow(state.podcasts.activeShow));
   $("btn-share-podcast")?.addEventListener("click", () => {
     const show = state.podcasts.activeShow;
     if (!show) return;
@@ -5247,13 +4859,6 @@ function bindEvents() {
       url: buildSmartLink("podcast", show.id || show.title, { title: show.title || "", img: show.artwork || "" })
     });
   });
-
-  $("btn-pmp-play")?.addEventListener("click", () => PodcastPlayer.togglePlay());
-  $("btn-pmp-back15")?.addEventListener("click", () => PodcastPlayer.seekBy(-15));
-  $("btn-pmp-fwd30")?.addEventListener("click", () => PodcastPlayer.seekBy(30));
-  $("btn-pmp-speed")?.addEventListener("click", () => PodcastPlayer.cycleSpeed());
-  $("pmp-seek")?.addEventListener("input", (e) => PodcastPlayer.seekPct(e.target.value));
-  $("btn-pmp-close")?.addEventListener("click", () => PodcastPlayer.close());
 
   $("btn-share-app")?.addEventListener("click", () => {
     const appName = state.appSettings?.appName || "ص";
@@ -5287,16 +4892,19 @@ function bindEvents() {
   $$("[data-curr-tool]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tool = btn.dataset.currTool;
+      if (tool !== "books" && !requireSignedIn("أدوات الطالب (مذكرة المراجعة والبطاقات والمخطط)")) return;
       state.activeCurriculumTool = tool;
       $$("[data-curr-tool]").forEach((b) => b.classList.toggle("active", b === btn));
-      ["books", "notebook", "flashcards", "planner"].forEach((k) => {
-        $(`curr-panel-${k}`)?.classList.toggle("active", k === tool);
-      });
+      ["books", "notebook", "flashcards", "planner"].forEach((k) => $(`curr-panel-${k}`)?.classList.toggle("active", k === tool));
     });
   });
 
   $("btn-print-study-notebook")?.addEventListener("click", () => window.print());
-  $("btn-add-flashcard")?.addEventListener("click", () => { $("form-add-flashcard")?.reset(); openModal("modal-flashcard-add"); });
+  $("btn-add-flashcard")?.addEventListener("click", () => {
+    if (!requireSignedIn("إنشاء بطاقات الاستذكار")) return;
+    $("form-add-flashcard")?.reset();
+    openModal("modal-flashcard-add");
+  });
   $("form-add-flashcard")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const front = $("fc-front").value.trim();
@@ -5320,8 +4928,8 @@ function bindEvents() {
   $("btn-book-delete-local")?.addEventListener("click", () => {
     const b = findBookById(state.activeBookId);
     if (!b?.isLocal) return;
-    askAction("حذف الملف من جهازك", `سيُزال «${b.title}» من خزنة التطبيق.`, "حذف الآن", async () => {
-      await VaultDB.deleteLocal(b.id);
+    askAction("حذف الملف من جهازك", `سيُزال «${b.title}» نهائياً من خزنة التطبيق.`, "حذف الآن", async () => {
+      await Vault.deleteLocal(b.id);
       delete state.myLibrary[b.id];
       delete state.progressMap[b.id];
       await persistLibraryAndShelves();
@@ -5384,8 +4992,7 @@ function bindEvents() {
   $("form-new-comment")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const book = findBookById(state.activeBookId);
-    if (!book) return;
-    if (!state.user) { showToast("سجّل الدخول أولاً", "", "warning"); return triggerGoogleLogin(); }
+    if (!book || !requireSignedIn("كتابة التعليقات")) return;
     const text = $("new-comment-input").value.trim();
     if (text.length < 2) return;
     const finished = state.myLibrary[book.id]?.status === "finished" || (state.progressMap[book.id]?.percent || 0) >= 95;
@@ -5455,7 +5062,7 @@ function bindEvents() {
         a.download = "saad-quote.png";
         a.href = URL.createObjectURL(blob);
         a.click();
-        showToast("تم حفظ صورة البطاقة", "يمكنك مشاركتها الآن على واتساب أو إنستغرام.", "success");
+        showToast("تم حفظ صورة البطاقة", "", "success");
       }
     }, "image/png");
   });
@@ -5465,17 +5072,17 @@ function bindEvents() {
   });
 
   $("btn-profile-google-login")?.addEventListener("click", () => triggerGoogleLogin());
-  $("btn-profile-logout")?.addEventListener("click", async () => {
-    await getNativePlugins().SaadGoogleAuth?.signOut?.().catch(() => {});
-    await signOut(auth);
-    showToast("تم تسجيل الخروج بنجاح", "", "info");
+  $("btn-profile-logout")?.addEventListener("click", () => {
+    askAction("تسجيل الخروج", "هل تريد تسجيل الخروج من حسابك على هذا الجهاز؟ ستبقى ملفاتك المحلية محفوظة.", "تسجيل الخروج", async () => {
+      await getNativePlugins().SaadGoogleAuth?.signOut?.().catch(() => {});
+      await signOut(auth);
+      showToast("تم تسجيل الخروج بنجاح", "", "info");
+    }, "logout");
   });
   $("btn-profile-switch-subprof")?.addEventListener("click", () => checkMultiProfileGate(true));
   $("btn-open-support-center")?.addEventListener("click", () => openSupportModal("support"));
 
-  $("sup-type")?.addEventListener("change", (e) => {
-    $("sup-author-fields")?.classList.toggle("hidden", e.target.value !== "author_update");
-  });
+  $("sup-type")?.addEventListener("change", (e) => $("sup-author-fields")?.classList.toggle("hidden", e.target.value !== "author_update"));
   $("btn-sup-pick-photo")?.addEventListener("click", () => $("input-support-photo-file")?.click());
   $("input-support-photo-file")?.addEventListener("change", async (e) => {
     const f = e.target.files?.[0];
@@ -5544,10 +5151,14 @@ function bindEvents() {
         showToast("تعذّر التفعيل", err.message, "warning");
       }
     } else {
-      state.prefs.biometricLockEnabled = false;
-      localStorage.removeItem(LS_KEYS.biometricCred);
-      await persistPrefs();
-      showToast("تم إيقاف قفل البصمة", "", "info");
+      askAction("إيقاف قفل البصمة", "هل تريد تعطيل الحماية بالبصمة عند فتح التطبيق؟", "تعطيل", async () => {
+        state.prefs.biometricLockEnabled = false;
+        localStorage.removeItem(LS_KEYS.biometricCred);
+        await persistPrefs();
+        syncPrefsUI();
+        showToast("تم إيقاف قفل البصمة", "", "info");
+      }, "lock_open");
+      e.target.checked = true;
     }
   });
 
@@ -5581,13 +5192,8 @@ function bindEvents() {
     e.preventDefault();
     const prof = state.subProfiles.find((p) => p.id === state.pendingPinProfileId);
     if (!prof) return closeAllModals();
-    const entered = $("input-pin-verify").value.trim();
-    if (entered === prof.pin) {
-      activateSubProfile(prof.id);
-    } else {
-      $("input-pin-verify").value = "";
-      showToast("رمز PIN غير صحيح", "حاول مرة أخرى.", "error", 2200);
-    }
+    if ($("input-pin-verify").value.trim() === prof.pin) activateSubProfile(prof.id);
+    else { $("input-pin-verify").value = ""; showToast("رمز PIN غير صحيح", "حاول مرة أخرى.", "error", 2200); }
   });
 
   $("btn-open-devices-modal")?.addEventListener("click", () => openDevicesModal());
@@ -5598,8 +5204,8 @@ function bindEvents() {
   $("select-hud-timeout")?.addEventListener("change", (e) => { state.prefs.hudTimeoutSec = Number(e.target.value); persistPrefs(); });
 
   $("btn-clear-offline-cache")?.addEventListener("click", () => {
-    askAction("تنظيف المنزّلات الأوفلاين", "سيتم حذف النسخ المخزنة بدون إنترنت من الكتب وحلقات البودكاست دون المساس بملفات جهازك.", "تنظيف", async () => {
-      await Promise.all([VaultDB.clearOffline(), VaultDB.clearPodcast()]);
+    askAction("تنظيف المنزّلات الأوفلاين", "سيتم حذف النسخ المخزنة بدون إنترنت من الكتب وحلقات البودكاست دون المساس بملفات جهازك.", "تنظيف الآن", async () => {
+      await Promise.all([Vault.clearOffline(), Vault.clearPodcast()]);
       await loadVaultIndex();
       renderAllViews();
       showToast("تم التنظيف ✓", "", "success");
@@ -5610,14 +5216,13 @@ function bindEvents() {
   $("smart-search-input")?.addEventListener("keydown", (e) => { if (e.key === "Enter") recordSearchQuery(e.target.value); });
   $("btn-clear-smart-search")?.addEventListener("click", () => { $("smart-search-input").value = ""; runSmartSearch(""); $("smart-search-input").focus(); });
 
-  // أحداث القارئ والتظليل المتصل عبر selectionchange
+  // أحداث القارئ
   $("btn-reader-close")?.addEventListener("click", closeBookReader);
   $("btn-preview-lock-close")?.addEventListener("click", closeBookReader);
   $("btn-page-next")?.addEventListener("click", readerNextPage);
   $("btn-page-prev")?.addEventListener("click", readerPrevPage);
   $("btn-reader-bookmark-top")?.addEventListener("click", toggleCurrentBookmark);
   $("btn-tool-hide-hud")?.addEventListener("click", () => setReaderHudVisible(false, false));
-
   $("btn-tool-focus")?.addEventListener("click", () => {
     state.reader.focusMode = !state.reader.focusMode;
     $("reader-focus-overlay")?.classList.toggle("hidden", !state.reader.focusMode);
@@ -5635,30 +5240,17 @@ function bindEvents() {
     openModal("modal-note");
   });
 
-  $("btn-reader-offline-save")?.addEventListener("click", async () => {
-    const b = state.reader.book;
-    if (!b || b.isLocal) return;
-    if (state.offlineIds.has(b.id)) return showToast("محفوظ بالفعل بدون إنترنت", "", "info");
-    try {
-      await downloadBookToOfflineVault(b);
-      $("btn-reader-offline-save").classList.add("is-active");
-      $("btn-reader-offline-save").querySelector(".ms-icon").textContent = "offline_pin";
-    } catch (err) { showToast("تعذّر الحفظ", err.message, "error"); }
-  });
+  $("btn-reader-offline-save")?.addEventListener("click", () => toggleBookOfflineDownload(state.reader.book));
 
   const pdfViewer = $("pdf-viewer");
   pdfViewer?.addEventListener("scroll", () => {
     if (state.prefs.readerMode !== "scroll" || state.reader.pdfScrollRaf) return;
-    state.reader.pdfScrollRaf = requestAnimationFrame(() => {
-      state.reader.pdfScrollRaf = null;
-      detectCenterPdfPage();
-    });
+    state.reader.pdfScrollRaf = requestAnimationFrame(() => { state.reader.pdfScrollRaf = null; detectCenterPdfPage(); });
   }, { passive: true });
 
   const syncPdfSelectionFromDom = () => {
     if (!state.reader.open || state.reader.format !== "pdf") return;
-    const sel = window.getSelection?.();
-    const txt = (sel?.toString() || "").replace(/\s+/g, " ").trim();
+    const txt = (window.getSelection?.()?.toString() || "").replace(/\s+/g, " ").trim();
     if (txt.length >= 2) {
       state.reader.pendingSelection = { text: txt, cfiRange: "", contents: null };
       $("reader-selection-bar")?.classList.remove("hidden");
@@ -5674,16 +5266,12 @@ function bindEvents() {
   });
 
   let pdfTsX = 0, pdfTsY = 0;
-  pdfViewer?.addEventListener("touchstart", (e) => {
-    if (e.touches.length === 1) { pdfTsX = e.touches[0].clientX; pdfTsY = e.touches[0].clientY; }
-  }, { passive: true });
+  pdfViewer?.addEventListener("touchstart", (e) => { if (e.touches.length === 1) { pdfTsX = e.touches[0].clientX; pdfTsY = e.touches[0].clientY; } }, { passive: true });
   pdfViewer?.addEventListener("touchend", (e) => {
     if (e.changedTouches.length !== 1 || state.prefs.readerMode === "scroll") return;
     const dx = e.changedTouches[0].clientX - pdfTsX;
     const dy = e.changedTouches[0].clientY - pdfTsY;
-    if (Math.abs(dx) > 46 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-      if (dx > 0) readerNextPage(); else readerPrevPage();
-    }
+    if (Math.abs(dx) > 46 && Math.abs(dx) > Math.abs(dy) * 1.25) { if (dx > 0) readerNextPage(); else readerPrevPage(); }
   }, { passive: true });
   pdfViewer?.addEventListener("click", (e) => {
     if (e.target.closest("button")) return;
@@ -5691,16 +5279,8 @@ function bindEvents() {
     handleReaderTapZone(e.clientX, window.innerWidth);
   });
 
-  $("btn-pdf-zoom-in")?.addEventListener("click", () => {
-    state.reader.pdfScale = Math.min(2.2, +(state.reader.pdfScale + 0.15).toFixed(2));
-    setReaderHudVisible(true, true);
-    buildPdfLayout();
-  });
-  $("btn-pdf-zoom-out")?.addEventListener("click", () => {
-    state.reader.pdfScale = Math.max(0.65, +(state.reader.pdfScale - 0.15).toFixed(2));
-    setReaderHudVisible(true, true);
-    buildPdfLayout();
-  });
+  $("btn-pdf-zoom-in")?.addEventListener("click", () => { state.reader.pdfScale = Math.min(2.2, +(state.reader.pdfScale + 0.15).toFixed(2)); setReaderHudVisible(true, true); buildPdfLayout(); });
+  $("btn-pdf-zoom-out")?.addEventListener("click", () => { state.reader.pdfScale = Math.max(0.65, +(state.reader.pdfScale - 0.15).toFixed(2)); setReaderHudVisible(true, true); buildPdfLayout(); });
 
   $("reader-scrubber")?.addEventListener("change", (e) => {
     const pct = Number(e.target.value) || 0;
@@ -5711,9 +5291,7 @@ function bindEvents() {
       if (state.prefs.readerMode === "scroll") {
         $("pdf-pages-container")?.querySelector(`[data-pdf-page-num="${r.pdfPage}"]`)?.scrollIntoView({ behavior: "instant" });
         syncPdfProgressState();
-      } else {
-        renderPdfPaginatedView();
-      }
+      } else renderPdfPaginatedView();
     } else if (r.epubBook && r.locationsReady) {
       const cfi = r.epubBook.locations.cfiFromPercentage(pct / 100);
       if (cfi) r.rendition?.display(cfi);
@@ -5755,9 +5333,7 @@ function bindEvents() {
     if (state.reader.manualQuoteMode) {
       const manualTxt = $("note-manual-quote-input").value.trim() || $("note-text-input").value.trim();
       await saveHighlight("amber", $("note-text-input").value, manualTxt);
-    } else {
-      await saveHighlight("amber", $("note-text-input").value);
-    }
+    } else await saveHighlight("amber", $("note-text-input").value);
     closeAllModals();
   });
   $("btn-sel-who")?.addEventListener("click", () => {
@@ -5824,9 +5400,9 @@ function bindEvents() {
   $("dp-seek-bar")?.addEventListener("input", (e) => AudioStudio.seek(e.target.value));
   $$("[data-sleep-min]").forEach((b) => b.addEventListener("click", () => AudioStudio.setSleepTimer(Number(b.dataset.sleepMin))));
 
-  $("btn-action-primary")?.addEventListener("click", async () => { const cb = state.actionConfirmCb; closeAllModals(); if (cb) await cb(); });
-  $("btn-action-secondary")?.addEventListener("click", closeAllModals);
-  $$(".modal-close").forEach((b) => b.addEventListener("click", closeAllModals));
+  $("btn-action-primary")?.addEventListener("click", async () => { const cb = state.actionConfirmCb; closeAllModals(true); if (cb) await cb(); });
+  $("btn-action-secondary")?.addEventListener("click", () => closeAllModals());
+  $$(".modal-close").forEach((b) => b.addEventListener("click", () => closeAllModals()));
   $("modal-backdrop")?.addEventListener("click", (e) => { if (e.target === $("modal-backdrop")) closeAllModals(); });
 
   document.addEventListener("keydown", (e) => {
@@ -5836,14 +5412,16 @@ function bindEvents() {
     else if (e.key === "ArrowRight") readerPrevPage();
   });
 
+  // المفوّض الموحّد للأحداث (مع نوافذ التأكيد المنبثقة لكل حذف أو تعديل مؤثر)
   document.addEventListener("click", async (e) => {
     const el = e.target.closest(
-      "[data-back-nav],[data-open-legal],[data-open-book-page],[data-resume-book],[data-open-provider],[data-open-author],[data-smart-q],[data-search-in-podcasts],[data-open-pod-idx],[data-play-pod-idx],[data-dl-pod-idx],[data-play-offline-pod],[data-del-offline-pod],[data-curr-term],[data-hl-to-fc],[data-flip-fc],[data-del-fc],[data-quote-card-hl],[data-pick-custom-shelf],[data-set-read-status],[data-assign-shelf-id],[data-del-shelf-id],[data-adopt-curr],[data-preview-curr],[data-pick-subprofile],[data-del-subprof],[data-remove-device],[data-qbook],[data-jump-hl],[data-del-hl],[data-jump-bm],[data-del-bm],[data-toc-idx],[data-toc-pdf-page],[data-like-comment],[data-toggle-reply-box],[data-send-reply],[data-del-comment],[data-like-reply]"
+      "[data-back-nav],[data-open-legal],[data-open-notif-type],[data-open-book-page],[data-resume-book],[data-open-provider],[data-open-author],[data-smart-q],[data-search-in-podcasts],[data-open-pod-idx],[data-play-pod-idx],[data-dl-pod-idx],[data-play-offline-pod],[data-del-offline-pod],[data-curr-term],[data-hl-to-fc],[data-flip-fc],[data-del-fc],[data-quote-card-hl],[data-pick-custom-shelf],[data-set-read-status],[data-assign-shelf-id],[data-del-shelf-id],[data-adopt-curr],[data-preview-curr],[data-pick-subprofile],[data-del-subprof],[data-remove-device],[data-qbook],[data-jump-hl],[data-del-hl],[data-jump-bm],[data-del-bm],[data-toc-idx],[data-toc-pdf-page],[data-like-comment],[data-toggle-reply-box],[data-send-reply],[data-del-comment],[data-like-reply]"
     );
     if (!el) return;
 
     if (el.hasAttribute("data-back-nav")) return navigateBack();
     if (el.dataset.openLegal) return openLegalModal(el.dataset.openLegal);
+    if (el.dataset.openNotifType) { closeAllModals(); return navigateByActionTarget(el.dataset.openNotifType, el.dataset.openNotifId || ""); }
     if (el.dataset.openBookPage) { closeAllModals(); return openBookPage(el.dataset.openBookPage); }
     if (el.dataset.resumeBook) return openBookReader(el.dataset.resumeBook);
     if (el.dataset.openProvider) { closeAllModals(); return openProviderPage(el.dataset.openProvider); }
@@ -5860,57 +5438,57 @@ function bindEvents() {
       closeAllModals();
       navigateToView("podcasts", true);
       if ($("podcast-search-input")) $("podcast-search-input").value = term;
-      return searchPodcasts(term);
+      return PodcastCtrl.search(term);
     }
 
     if (el.dataset.openPodIdx !== undefined) {
       const tab = el.dataset.openPodTab;
       const list = tab === "global" ? state.podcasts.globalList : tab === "following" ? state.podcasts.followed : tab === "search" ? state.podcasts.searchList : state.podcasts.arabicList;
       const show = list[Number(el.dataset.openPodIdx)];
-      if (show) return openPodcastShow(show);
+      if (show) return PodcastCtrl.openShow(show);
     }
     if (el.dataset.playPodIdx !== undefined) {
       const ep = state.podcasts.activeEpisodes[Number(el.dataset.playPodIdx)];
-      if (ep) return PodcastPlayer.playEpisode(ep);
+      if (ep) return PodcastCtrl.playEpisode(ep, true);
     }
     if (el.dataset.dlPodIdx !== undefined) {
       const ep = state.podcasts.activeEpisodes[Number(el.dataset.dlPodIdx)];
-      if (ep) return downloadPodcastEpisode(ep);
+      if (ep) return PodcastCtrl.handleDownloadToggle(ep);
     }
     if (el.dataset.playOfflinePod) {
-      const ep = await VaultDB.getPodcast(el.dataset.playOfflinePod).catch(() => null);
-      if (ep) return PodcastPlayer.playEpisode(ep);
+      const ep = await Vault.getPodcast(el.dataset.playOfflinePod).catch(() => null);
+      if (ep) return PodcastCtrl.playEpisode(ep, true);
     }
     if (el.dataset.delOfflinePod) {
-      await VaultDB.deletePodcast(el.dataset.delOfflinePod);
-      await loadVaultIndex();
-      return renderPodcastDownloads();
+      const pid = el.dataset.delOfflinePod;
+      return askAction("حذف الحلقة المنزّلة", "هل تريد حذف هذه الحلقة من ذاكرة جهازك؟", "حذف", async () => {
+        await Vault.deletePodcast(pid);
+        await loadVaultIndex();
+        PodcastCtrl.renderDownloads();
+        showToast("تم حذف الحلقة", "", "info", 1800);
+      }, "delete");
     }
 
-    if (el.dataset.currTerm !== undefined) {
-      state.activeCurriculumTerm = el.dataset.currTerm;
-      return renderCurriculaView();
-    }
+    if (el.dataset.currTerm !== undefined) { state.activeCurriculumTerm = el.dataset.currTerm; return renderCurriculaView(); }
 
     if (el.dataset.hlToFc) {
+      if (!requireSignedIn("إنشاء بطاقات الاستذكار")) return;
       const hl = state.highlights.find((h) => h.id === el.dataset.hlToFc);
       if (!hl) return;
-      state.flashcards.unshift({
-        id: `fc_${Date.now().toString(36)}`,
-        subject: hl.bookTitle || "مراجعة",
-        front: hl.note || "اشرح / أكمل المعلومة التالية:",
-        back: hl.text
-      });
+      state.flashcards.unshift({ id: `fc_${Date.now().toString(36)}`, subject: hl.bookTitle || "مراجعة", front: hl.note || "اشرح / أكمل المعلومة التالية:", back: hl.text });
       await persistStudentTools();
       renderCurriculumFlashcards();
-      return showToast("تم تحويلها لبطاقة استذكار ✓", "تجدها في تبويب «البطاقات».", "success", 2400);
+      return showToast("تم تحويلها لبطاقة استذكار ✓", "", "success", 2200);
     }
 
     if (el.dataset.delFc) {
       e.stopPropagation();
-      state.flashcards = state.flashcards.filter((f) => f.id !== el.dataset.delFc);
-      await persistStudentTools();
-      return renderCurriculumFlashcards();
+      const fcId = el.dataset.delFc;
+      return askAction("حذف بطاقة الاستذكار", "هل تريد حذف هذه البطاقة نهائياً؟", "حذف", async () => {
+        state.flashcards = state.flashcards.filter((f) => f.id !== fcId);
+        await persistStudentTools();
+        renderCurriculumFlashcards();
+      }, "delete");
     }
 
     if (el.dataset.flipFc) {
@@ -5948,11 +5526,14 @@ function bindEvents() {
     }
 
     if (el.dataset.delShelfId) {
-      state.customShelves = state.customShelves.filter((s) => s.id !== el.dataset.delShelfId);
-      if (state.activeCustomShelfId === el.dataset.delShelfId) state.activeCustomShelfId = "";
-      await persistLibraryAndShelves();
-      renderCustomShelvesModalList();
-      return renderLibraryView();
+      const shId = el.dataset.delShelfId;
+      return askAction("حذف الرف المخصص", "سيُزال الرف فقط وتبقى الكتب في مكتبتك.", "حذف الرف", async () => {
+        state.customShelves = state.customShelves.filter((s) => s.id !== shId);
+        if (state.activeCustomShelfId === shId) state.activeCustomShelfId = "";
+        await persistLibraryAndShelves();
+        renderCustomShelvesModalList();
+        renderLibraryView();
+      }, "folder_delete");
     }
 
     if (el.dataset.adoptCurr) return adoptCurriculum(el.dataset.adoptCurr);
@@ -5973,19 +5554,25 @@ function bindEvents() {
     }
 
     if (el.dataset.delSubprof) {
-      state.subProfiles = state.subProfiles.filter((p) => p.id !== el.dataset.delSubprof);
-      if (state.activeSubProfileId === el.dataset.delSubprof) state.activeSubProfileId = "main";
-      saveScopedLocalState("subprofiles");
-      if (state.user && !isEffectiveOffline()) setDoc(doc(db, "users", state.user.uid), { subProfiles: state.subProfiles }, { merge: true }).catch(() => {});
-      return openManageProfilesModal();
+      const pid = el.dataset.delSubprof;
+      return askAction("حذف الملف الشخصي", "هل تريد حذف هذا الملف الفرعي؟", "حذف", async () => {
+        state.subProfiles = state.subProfiles.filter((p) => p.id !== pid);
+        if (state.activeSubProfileId === pid) state.activeSubProfileId = "main";
+        saveScopedLocalState("subprofiles");
+        if (state.user && !isEffectiveOffline()) setDoc(doc(db, "users", state.user.uid), { subProfiles: state.subProfiles }, { merge: true }).catch(() => {});
+        openManageProfilesModal();
+      }, "person_remove");
     }
 
     if (el.dataset.removeDevice) {
-      state.devices = state.devices.filter((d) => d.id !== el.dataset.removeDevice);
-      if (state.user && !isEffectiveOffline()) updateDoc(doc(db, "users", state.user.uid), { devices: state.devices }).catch(() => {});
-      openDevicesModal();
-      renderProfileView();
-      return showToast("تم إلغاء تفعيل الجهاز", "", "success", 2000);
+      const devId = el.dataset.removeDevice;
+      return askAction("إلغاء تفعيل الجهاز", "هل تريد إزالة هذا الجهاز من حسابك؟", "إزالة الجهاز", async () => {
+        state.devices = state.devices.filter((d) => d.id !== devId);
+        if (state.user && !isEffectiveOffline()) updateDoc(doc(db, "users", state.user.uid), { devices: state.devices }).catch(() => {});
+        openDevicesModal();
+        renderProfileView();
+        showToast("تم إلغاء تفعيل الجهاز ✓", "", "success", 2000);
+      }, "devices");
     }
 
     if (el.dataset.qbook) { state.quotesBookFilter = el.dataset.qbook; return renderQuotesView(); }
@@ -6002,10 +5589,13 @@ function bindEvents() {
     }
 
     if (el.dataset.delHl) {
-      state.highlights = state.highlights.filter((h) => h.id !== el.dataset.delHl);
-      saveScopedLocalState("highlights");
-      if (state.user && !isEffectiveOffline()) deleteDoc(doc(db, "users", state.user.uid, "highlights", el.dataset.delHl)).catch(() => {});
-      return renderQuotesView();
+      const hlId = el.dataset.delHl;
+      return askAction("حذف التظليل", "هل تريد حذف هذا الاقتباس وملاحظته نهائياً؟", "حذف", async () => {
+        state.highlights = state.highlights.filter((h) => h.id !== hlId);
+        saveScopedLocalState("highlights");
+        if (state.user && !isEffectiveOffline()) deleteDoc(doc(db, "users", state.user.uid, "highlights", hlId)).catch(() => {});
+        renderQuotesView();
+      }, "delete");
     }
 
     if (el.dataset.jumpBm) {
@@ -6020,10 +5610,13 @@ function bindEvents() {
     }
 
     if (el.dataset.delBm) {
-      state.bookmarks = state.bookmarks.filter((b) => b.id !== el.dataset.delBm);
-      saveScopedLocalState("bookmarks");
-      if (state.user && !isEffectiveOffline()) deleteDoc(doc(db, "users", state.user.uid, "bookmarks", el.dataset.delBm)).catch(() => {});
-      return renderQuotesView();
+      const bmId = el.dataset.delBm;
+      return askAction("حذف الإشارة المرجعية", "هل تريد إزالة هذه الإشارة؟", "حذف", async () => {
+        state.bookmarks = state.bookmarks.filter((b) => b.id !== bmId);
+        saveScopedLocalState("bookmarks");
+        if (state.user && !isEffectiveOffline()) deleteDoc(doc(db, "users", state.user.uid, "bookmarks", bmId)).catch(() => {});
+        renderQuotesView();
+      }, "bookmark_remove");
     }
 
     if (el.dataset.tocIdx !== undefined) {
@@ -6053,7 +5646,7 @@ function bindEvents() {
       return;
     }
     if (el.dataset.sendReply) {
-      if (!state.user) return triggerGoogleLogin();
+      if (!requireSignedIn("الرد على التعليقات")) return;
       const cid = el.dataset.sendReply;
       const text = $(`reply-input-${cid}`)?.value.trim() || "";
       if (!text) return;
@@ -6070,7 +5663,7 @@ function bindEvents() {
       return loadBookCommunityData(activeBook);
     }
     if (el.dataset.likeComment) {
-      if (!state.user) return triggerGoogleLogin();
+      if (!requireSignedIn("التفاعل مع التعليقات")) return;
       const cid = el.dataset.likeComment;
       const liked = el.classList.contains("liked");
       await updateDoc(doc(db, "books", activeBook.id, "comments", cid), {
@@ -6081,7 +5674,7 @@ function bindEvents() {
       return loadBookCommunityData(activeBook);
     }
     if (el.dataset.likeReply) {
-      if (!state.user) return triggerGoogleLogin();
+      if (!requireSignedIn("التفاعل مع الردود")) return;
       const [cid, rid] = el.dataset.likeReply.split("|");
       const liked = el.classList.contains("liked");
       await updateDoc(doc(db, "books", activeBook.id, "comments", cid, "replies", rid), {
@@ -6091,8 +5684,11 @@ function bindEvents() {
       return loadBookCommunityData(activeBook);
     }
     if (el.dataset.delComment) {
-      await deleteDoc(doc(db, "books", activeBook.id, "comments", el.dataset.delComment)).catch(() => {});
-      return loadBookCommunityData(activeBook);
+      const cid = el.dataset.delComment;
+      return askAction("حذف التعليق", "هل تريد حذف هذا التعليق نهائياً؟", "حذف", async () => {
+        await deleteDoc(doc(db, "books", activeBook.id, "comments", cid)).catch(() => {});
+        loadBookCommunityData(activeBook);
+      }, "delete");
     }
   });
 
@@ -6117,36 +5713,50 @@ function bindEvents() {
 }
 
 /* ==========================================================================
-   20. الإقلاع الفوري وتشغيل التطبيق (Bootstrap)
+   19. الإقلاع الفوري مع شاشة التهيئة الأولى المطمئنة (Bootstrap)
    ========================================================================== */
 
 async function bootstrap() {
+  mountV3Interface(state.appVersion.name);
+  setInitLoaderStatus("جاري تهيئة مكتبتك وتجهيز القارئ...");
+
+  SaadDownloader.init();
   bindEvents();
   setupNativeAndroidBridge();
   loadScopedLocalState();
   applyAppBranding();
   applyOfflineModeUI();
 
-  if ("serviceWorker" in navigator && !isRunningInNativeApp()) {
+  if (isRunningInNativeApp()) {
+    const info = await getNativePlugin("SaadNative")?.getAppInfo?.().catch(() => null);
+    if (info?.versionCode) {
+      state.appVersion = { name: info.versionName || APP_VERSION_DEFAULT.name, code: Number(info.versionCode) };
+      if ($("app-version-label")) $("app-version-label").textContent = `الإصدار الرسمي ${state.appVersion.name}`;
+    }
+  } else if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 
+  setInitLoaderStatus("جاري فهرسة كتبك المحفوظة محلياً...");
   await loadVaultIndex();
   renderAllViews();
 
+  // إظهار الواجهة فوراً من الكاش المحلي دون انتظار الإنترنت
   if (!checkAppOnlyGate()) {
     $("app-shell").classList.remove("hidden");
     $("floating-dock").classList.remove("hidden");
   }
   $("app-loader")?.classList.add("fade-out");
-  setTimeout(() => $("app-loader")?.classList.add("hidden"), 260);
+  setTimeout(() => $("app-loader")?.classList.add("hidden"), 220);
 
   if (!checkAppOnlyGate() && checkTermsGate()) {
     if (checkBiometricLockGate()) checkMultiProfileGate();
   }
 
   scheduleBackgroundEngineWarmup();
+  syncPushTopics();
 
+  // المزامنة الصامتة في الخلفية (تعمل بسلاسة تحت أضعف شبكة)
   loadAppSettingsAndCatalog().then(() => {
     if (!checkAppOnlyGate()) {
       $("app-shell").classList.remove("hidden");
@@ -6169,6 +5779,7 @@ async function bootstrap() {
       state.partnerAccessMap = {};
       state.myTickets = [];
       loadScopedLocalState();
+      syncPushTopics();
     }
     await loadVaultIndex();
     applyAppBranding();
