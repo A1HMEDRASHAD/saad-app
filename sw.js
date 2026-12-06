@@ -1,45 +1,30 @@
-/* ==========================================================================
-   تطبيق «ص» (saad-app) — Service Worker v3.0
-   - استراتيجية Network-First لملفات التطبيق لضمان التحديث الفوري عن بُعد
-   - استراتيجية Cache-First لمحركات القراءة والخطوط لتشغيل سريع بدون إنترنت
-   ========================================================================== */
-
-const SHELL_CACHE = "saad-app-shell-v3";
-const RUNTIME_CACHE = "saad-runtime-libs-v3";
-
+/**
+ * Saad Service Worker v4.0
+ * Network-First للملفات البرمجية لضمان عدم تعليق التحديثات، مع مسح الكاش القديم تلقائياً
+ */
+const CACHE_NAME = "saad-app-v4.0.0";
 const CORE_ASSETS = [
   "./",
   "./index.html",
   "./style.css",
-  "./app.js",
+  "./css/v4-ui.css",
+  "./js/v4-core.js",
+  "./fonts/local-fonts.css",
   "./manifest.json"
-];
-
-const CACHEABLE_CDN_HOSTS = [
-  "cdnjs.cloudflare.com",
-  "cdn.jsdelivr.net",
-  "fonts.googleapis.com",
-  "fonts.gstatic.com"
 ];
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(SHELL_CACHE)
-      .then((cache) => cache.addAll(CORE_ASSETS))
-      .catch(() => {})
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS).catch(() => {}))
   );
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(
-        keys
-          .filter((k) => k !== SHELL_CACHE && k !== RUNTIME_CACHE)
-          .map((k) => caches.delete(k))
-      ))
-      .then(() => self.clients.claim())
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+    ).then(() => self.clients.claim())
   );
 });
 
@@ -48,49 +33,52 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
 
   const url = new URL(req.url);
-
-  // استثناء طلبات Firebase، المصادقة، والجسور السحابية وبث البودكاست
+  // لا نُخزّن استدعاءات Firebase أو Cloudflare Bridge أو الكتب الثقيلة في كاش الـ SW
   if (
-    url.hostname.includes("googleapis.com") && !url.hostname.includes("fonts.googleapis.com") ||
-    url.hostname.includes("firebase") ||
+    url.hostname.includes("firestore.googleapis.com") ||
+    url.hostname.includes("identitytoolkit") ||
     url.hostname.includes("workers.dev") ||
-    url.pathname.includes("/read") ||
-    url.pathname.includes("/podcast/")
+    url.pathname.endsWith(".pdf") ||
+    url.pathname.endsWith(".epub") ||
+    url.pathname.endsWith(".mp3") ||
+    url.pathname.endsWith(".mp4")
   ) {
     return;
   }
 
-  // 1. ملفات التطبيق الأساسية: الشبكة أولاً للتحديث الفوري ثم الكاش عند انقطاع الإنترنت
-  if (url.origin === self.location.origin) {
+  // Network-First لملفات HTML و JS و CSS حتى تصل التحديثات فوراً
+  const isCode =
+    req.mode === "navigate" ||
+    url.pathname.endsWith(".html") ||
+    url.pathname.endsWith(".js") ||
+    url.pathname.endsWith(".css");
+
+  if (isCode) {
     event.respondWith(
-      fetch(req, { cache: "no-store" })
+      fetch(req)
         .then((res) => {
           if (res && res.ok) {
             const copy = res.clone();
-            caches.open(SHELL_CACHE).then((c) => c.put(req, copy)).catch(() => {});
+            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
           }
           return res;
         })
-        .catch(() => caches.match(req).then((hit) => hit || caches.match("./index.html")))
+        .catch(() => caches.match(req).then((r) => r || caches.match("./index.html")))
     );
     return;
   }
 
-  // 2. الخطوط ومكتبات PDF/EPUB: الكاش أولاً مع تحديث بالخلفية
-  if (CACHEABLE_CDN_HOSTS.some((h) => url.hostname.includes(h))) {
-    event.respondWith(
-      caches.match(req).then((cached) => {
-        const netPromise = fetch(req)
-          .then((res) => {
-            if (res && (res.ok || res.type === "opaque")) {
-              const copy = res.clone();
-              caches.open(RUNTIME_CACHE).then((c) => c.put(req, copy)).catch(() => {});
-            }
-            return res;
-          })
-          .catch(() => cached);
-        return cached || netPromise;
-      })
-    );
-  }
+  // Cache-First للخطوط والأيقونات
+  event.respondWith(
+    caches.match(req).then((cached) => {
+      if (cached) return cached;
+      return fetch(req).then((res) => {
+        if (res && res.ok && url.origin === self.location.origin) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+        }
+        return res;
+      });
+    })
+  );
 });
