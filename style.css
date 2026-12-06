@@ -2124,3 +2124,366 @@ body.app-dark .bp-author-link { color: #93c5fd; }
   opacity: 1;
   color: var(--brand);
 }
+/* ==========================================================================
+   16. ترقية v3.0.0: حماية الأيقونات + الفقاعة الدائرية + صفحة الحلقة + التحديث
+   ========================================================================== */
+
+/* منع أي تداخل نصي للأيقونات أثناء الإقلاع اللحظي */
+.ms-icon {
+  font-display: block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1em;
+  height: 1em;
+  overflow: hidden;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.app-loader-status {
+  margin-top: 14px;
+  font-size: 0.85rem;
+  color: var(--ink-secondary);
+  font-weight: 600;
+  text-align: center;
+  animation: saadPulseText 1.6s ease-in-out infinite;
+}
+
+@keyframes saadPulseText {
+  0%, 100% { opacity: 0.65; }
+  50% { opacity: 1; }
+}
+
+/* إخفاء الشريط العريض القديم واستبداله بالفقاعة الدائرية */
+#podcast-mini-player {
+  display: none !important;
+}
+
+/* الفقاعة الدائرية العائمة للبودكاست */
+.pod-floating-bubble {
+  position: fixed;
+  bottom: 86px;
+  left: 16px;
+  z-index: 880;
+  width: 64px;
+  height: 64px;
+  animation: podBubbleIn 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes podBubbleIn {
+  from { opacity: 0; transform: scale(0.7) translateY(16px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.pod-bubble-main {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--brand);
+  box-shadow: 0 10px 26px rgba(22, 27, 34, 0.28);
+  cursor: pointer;
+  overflow: visible;
+  display: grid;
+  place-items: center;
+}
+
+.pod-floating-bubble.is-playing .pod-bubble-main {
+  box-shadow: 0 10px 30px rgba(30, 58, 95, 0.42);
+}
+
+.pod-bubble-ring {
+  position: absolute;
+  inset: -3px;
+  width: 70px;
+  height: 70px;
+  transform: rotate(-90deg);
+  pointer-events: none;
+}
+
+.pod-ring-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.28);
+  stroke-width: 3.2;
+}
+
+.pod-ring-fill {
+  fill: none;
+  stroke: var(--accent, #c58b3a);
+  stroke-width: 3.4;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.35s linear;
+}
+
+.pod-bubble-art {
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.pod-floating-bubble.is-playing .pod-bubble-art {
+  animation: podSlowSpin 18s linear infinite;
+}
+
+@keyframes podSlowSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.pod-bubble-toggle {
+  position: absolute;
+  bottom: -4px;
+  right: -4px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: var(--brand);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.26);
+  padding: 0;
+}
+
+.pod-bubble-toggle .ms-icon {
+  font-size: 16px;
+}
+
+/* صفحة الحلقة المستقلة الكاملة */
+.pod-ep-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 940;
+  background: var(--bg-ivory, #f5f2ed);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  animation: podSheetUp 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.app-dark .pod-ep-sheet {
+  background: #0e1116;
+}
+
+@keyframes podSheetUp {
+  from { opacity: 0; transform: translateY(28px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.pod-ep-sheet-inner {
+  max-width: 540px;
+  margin: 0 auto;
+  padding: 16px 20px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.pod-ep-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pod-ep-sheet-crumb {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.pod-ep-art-box {
+  width: min(260px, 68vw);
+  aspect-ratio: 1 / 1;
+  margin: 4px auto 0;
+  border-radius: 26px;
+  overflow: hidden;
+  box-shadow: 0 22px 46px rgba(15, 23, 42, 0.22);
+  background: var(--bg-parchment);
+}
+
+.pod-ep-art-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pod-ep-meta {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.pod-ep-meta h2 {
+  margin: 0;
+  font-size: 1.15rem;
+  line-height: 1.5;
+}
+
+.pod-ep-show-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--brand);
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pod-ep-seek-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pod-ep-seek {
+  width: 100%;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+
+.pod-ep-times {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pod-ep-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+}
+
+.pod-ctrl-main {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  border: none;
+  background: var(--brand);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 12px 28px rgba(30, 58, 95, 0.34);
+}
+
+.pod-ctrl-main .ms-icon {
+  font-size: 34px;
+}
+
+.pod-ctrl-sub {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 1px solid rgba(100, 116, 139, 0.25);
+  background: rgba(255, 255, 255, 0.65);
+  color: var(--ink-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  gap: 0;
+}
+
+body.app-dark .pod-ctrl-sub {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f1f5f9;
+}
+
+.pod-ctrl-sub .ms-icon {
+  font-size: 20px;
+}
+
+.pod-ctrl-sub small {
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.pod-ep-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pod-ep-desc-card {
+  padding: 16px;
+  border-radius: 18px;
+}
+
+.pod-ep-desc-card h4 {
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+  color: var(--brand);
+}
+
+.pod-ep-desc-card p {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.85;
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+}
+
+/* بطاقة ونافذة التحديث الذاتي بنسبة مئوية رقمية */
+.upd-settings-card {
+  padding: 14px 16px;
+  margin-top: 12px;
+  border-radius: 18px;
+}
+
+.upd-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.upd-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #e11d48;
+  display: inline-block;
+}
+
+.upd-notes-box {
+  background: rgba(100, 116, 139, 0.08);
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  margin: 0 0 12px;
+}
+
+.upd-progress-box {
+  text-align: center;
+  padding: 14px 10px 4px;
+}
+
+.upd-percent-num {
+  font-size: 2.5rem;
+  font-weight: 800;
+  color: var(--brand);
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
