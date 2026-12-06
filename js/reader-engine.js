@@ -947,4 +947,114 @@ export function createReaderEngine({
         const limitIdx = antiSpoiler ? Math.min(items.length - 1, r.currentSpineIndex) : items.length - 1;
         for (let i = 0; i <= limitIdx; i++) {
           const item = items[i];
-          
+          await item.load(r.epubBook.load.bind(r.epubBook));
+          const found = await item.find(q);
+          found.forEach((f) => matches.push({ excerpt: f.excerpt || q, cfi: f.cfi, label: `الفصل ${i + 1}` }));
+          item.unload();
+          if (matches.length >= 35) break;
+        }
+      } else if (r.format === "pdf" && r.pdfDoc) {
+        const limitPage = antiSpoiler ? r.pdfPage : r.pdfTotal;
+        for (let p = 1; p <= limitPage; p++) {
+          const page = await r.pdfDoc.getPage(p);
+          const content = await page.getTextContent();
+          const raw = content.items.map((it) => it.str).join(" ");
+          if (normalizeArabic(raw).includes(qNorm)) matches.push({ excerpt: raw.slice(0, 140), page: p, label: `صفحة ${p}` });
+          if (matches.length >= 35) break;
+        }
+      }
+    } catch (err) {
+      statusEl.textContent = `تعذّر البحث: ${err.message}`;
+      return;
+    }
+
+    statusEl.textContent = matches.length ? `تم العثور على ${matches.length} نتيجة${antiSpoiler ? " (ضمن ما قرأته فقط)" : ""}.` : "لا توجد نتائج مطابقة.";
+    resEl.innerHTML = matches.map((m, idx) => `<button type="button" class="toc-item" data-search-jump="${idx}"><strong>${escapeHtml(m.label)}</strong><span class="toc-item-sub">${escapeHtml(m.excerpt)}</span></button>`).join("");
+
+    $$("[data-search-jump]", resEl).forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = matches[Number(btn.dataset.searchJump)];
+        if (!target) return;
+        closeAllModals();
+        if (target.cfi) r.rendition?.display(target.cfi);
+        else if (target.page) {
+          r.pdfPage = target.page;
+          if (state.prefs.readerMode === "scroll") {
+            $("pdf-pages-container")?.querySelector(`[data-pdf-page-num="${target.page}"]`)?.scrollIntoView({ behavior: "smooth" });
+            syncPdfProgressState();
+          } else renderPdfPaginatedView();
+        }
+      });
+    });
+  }
+
+  function openTocModal() {
+    const r = state.reader;
+    if (!r.book) return;
+    const chapEl = $("toc-chapters-list");
+    if (r.toc.length) {
+      chapEl.innerHTML = r.toc.map((t, idx) => `<button type="button" class="toc-item" data-toc-idx="${idx}" style="padding-right:${12 + (t.depth || 0) * 14}px;"><strong class="safe-text">${escapeHtml(t.label || `فصل ${idx + 1}`)}</strong></button>`).join("");
+    } else if (r.format === "pdf") {
+      let html = "";
+      for (let p = 1; p <= Math.min(r.pdfTotal, 400); p++) html += `<button type="button" class="toc-item" data-toc-pdf-page="${p}"><strong>صفحة ${p}</strong></button>`;
+      chapEl.innerHTML = html;
+    } else chapEl.innerHTML = `<p class="field-hint" style="text-align:center;padding:16px;">لا يوجد فهرس فصول مدمج.</p>`;
+
+    const bms = state.bookmarks.filter((b) => b.bookId === r.book.id);
+    $("toc-bookmarks-list").innerHTML = bms.length
+      ? bms.map((b) => `<button type="button" class="toc-item" data-jump-bm="${escapeHtml(b.id)}"><strong>${escapeHtml(b.label)}</strong></button>`).join("")
+      : `<p class="field-hint" style="text-align:center;padding:16px;">لا توجد إشارات محفوظة.</p>`;
+
+    const hls = state.highlights.filter((h) => h.bookId === r.book.id);
+    $("toc-highlights-list").innerHTML = hls.length
+      ? hls.map((h) => `<button type="button" class="toc-item" data-jump-hl="${escapeHtml(h.id)}"><strong class="safe-text">«${escapeHtml(h.text.slice(0, 110))}»</strong></button>`).join("")
+      : `<p class="field-hint" style="text-align:center;padding:16px;">لا توجد تظليلات محفوظة.</p>`;
+
+    openModal("modal-toc");
+  }
+
+  function openCompletionModal(book) {
+    const isCurr = Boolean(book.isCurriculum || getPartnerById(book.partnerId)?.type === "curriculum");
+    $("comp-book-title").textContent = `أتممت قراءة «${book.title}»`;
+    $("comp-rate-box").classList.toggle("hidden", Boolean(book.isLocal) || isCurr || isEffectiveOffline());
+    paintStarPicker($("comp-star-picker"), 5);
+    let chosenStars = 5;
+    $$("[data-cstar]").forEach((b) => {
+      b.onclick = () => { chosenStars = Number(b.dataset.cstar) || 5; paintStarPicker($("comp-star-picker"), chosenStars); };
+    });
+    $("btn-comp-open-review").onclick = async () => {
+      closeAllModals();
+      await submitBookRating(book, chosenStars, "");
+      closeBookReader();
+      openBookPage(book.id);
+    };
+    openModal("modal-completion");
+  }
+
+  return {
+    ensurePdfEngine,
+    ensureEpubEngine,
+    scheduleBackgroundEngineWarmup,
+    resolveBookEndpointAndHeaders,
+    fetchBookBuffer,
+    toggleBookOfflineDownload,
+    clearHudTimer,
+    setReaderHudVisible,
+    applyReaderTypographyAndTheme,
+    openBookReader,
+    closeBookReader,
+    buildPdfLayout,
+    renderPdfPaginatedView,
+    detectCenterPdfPage,
+    syncPdfProgressState,
+    readerNextPage,
+    readerPrevPage,
+    handleReaderTapZone,
+    hideSelectionBar,
+    saveHighlight,
+    toggleCurrentBookmark,
+    updateReaderBookmarkIcon,
+    runAntiSpoilerSearch,
+    openTocModal
+  };
+}
