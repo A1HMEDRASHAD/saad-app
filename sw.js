@@ -1,8 +1,9 @@
-const CACHE_NAME = "saad-platform-v5.0.0";
-const SHELL_ASSETS = [
+const CACHE_NAME = "saad-modular-v4.1.0";
+const CORE_SHELL = [
   "./",
   "./index.html",
   "./style.css",
+  "./css/saad-v4.css",
   "./app.js",
   "./fonts/local-fonts.css",
   "./manifest.json"
@@ -11,15 +12,15 @@ const SHELL_ASSETS = [
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS).catch(() => {}))
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_SHELL).catch(() => {}))
   );
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
 });
 
@@ -32,7 +33,7 @@ self.addEventListener("fetch", (event) => {
     url.hostname.includes("firestore.googleapis.com") ||
     url.hostname.includes("identitytoolkit") ||
     url.hostname.includes("workers.dev") ||
-    /\.(pdf|epub|mp3|m4a|mp4|mkv)$/i.test(url.pathname)
+    /\.(pdf|epub|mp3|m4a|mp4|mkv|apk)$/i.test(url.pathname)
   ) {
     return;
   }
