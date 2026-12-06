@@ -1,16 +1,16 @@
 /* ==========================================================================
-   تطبيق «ص» (saad-app) — المحرك البرمجي الشامل v3.0 (الجزء 1 من 2)
-   - حساب واحد + ملفات شخصية بأسلوب Netflix مع رمز قفل PIN وتبديل لحظي
-   - تمييز بصري كامل لمشتركي «ص Pro» (شارة، بطاقة عضوية، شارات أغلفة، امتيازات بودكاست)
-   - عالم البودكاست العربي والعالمي + مشغل خلفية + Media Session API + تنزيل أوفلاين
-   - قفل المتصفح الاختياري (App-Only Mode) + روابط المشاركة الذكية العميقة (/go/...)
-   - خوارزمية اكتشاف متعددة المحاور (رواج + ذائقة + صاعد) + بحث ذكي شامل
+   تطبيق «ص» (saad-app) — المحرك البرمجي الشامل v3.5 (الجزء 1 من 2)
+   - فتح فوري وعمل كامل بدون إنترنت (محركات PDF/EPUB مدمجة محلياً في ./libs/)
+   - تكامل أصلي مع أندرويد (دخول Google بلمسة واحدة + بصمة حقيقية + زر الرجوع)
+   - محرك بودكاست عربي وعالمي مباشر (CapacitorHttp + iTunes API + محلل RSS محلي)
+   - قفل تلقائي لرابط الويب عن الزوار ومنع تحميل فهرس الكتب في المتصفح (للمطور فقط)
    ========================================================================== */
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
 import {
   getAuth,
   GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
@@ -37,7 +37,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
 
 /* ==========================================================================
-   1. إعدادات Firebase والثوابت التأسيسية
+   1. إعدادات Firebase ومسارات المحركات المحلية والاحتياطية
    ========================================================================== */
 
 const FIREBASE_CONFIG = {
@@ -51,12 +51,19 @@ const FIREBASE_CONFIG = {
 };
 
 const DEFAULT_SAAD_BRIDGE_URL = "https://saad-bridge.a1hmedrashad.workers.dev";
-const PDF_LIB_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
-const PDF_WORKER_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+// مسارات محلية داخل الـ APK (تعمل بدون إنترنت نهائياً) + بديل سحابي عند الحاجة
+const LOCAL_PDF_LIB_URL = "./libs/pdf.min.js";
+const LOCAL_PDF_WORKER_URL = "./libs/pdf.worker.min.js";
+const LOCAL_JSZIP_LIB_URL = "./libs/jszip.min.js";
+const LOCAL_EPUB_LIB_URL = "./libs/epub.min.js";
+
+const CDN_PDF_LIB_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+const CDN_PDF_WORKER_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 const PDF_CMAP_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/";
 const PDF_STD_FONTS_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/standard_fonts/";
-const JSZIP_LIB_URL = "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js";
-const EPUB_LIB_URL = "https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js";
+const CDN_JSZIP_LIB_URL = "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js";
+const CDN_EPUB_LIB_URL = "https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js";
 
 const DEFAULT_THEME = {
   brand: "#1e3a5f",
@@ -144,7 +151,6 @@ const state = {
   offlinePodcastIds: new Set(),
   offlineMode: localStorage.getItem(LS_KEYS.offlineMode) === "1",
 
-  // بيانات خاصة بكل حساب وملف شخصي (Netflix-style مع PIN)
   prefs: structuredClone(DEFAULT_PREFS),
   subProfiles: [{ id: "main", name: "الملف الرئيسي", kids: false, pin: "" }],
   activeSubProfileId: "main",
@@ -170,7 +176,6 @@ const state = {
   recentSearches: loadJsonLS(LS_KEYS.recentSearches, []),
   myTickets: [],
 
-  // البودكاست
   podcasts: {
     activeTab: "arabic",
     arabicList: [],
@@ -184,7 +189,6 @@ const state = {
     speed: 1
   },
 
-  // التنقل والواجهات
   navStack: ["library"],
   activeView: "library",
   activeProviderId: null,
@@ -202,17 +206,17 @@ const state = {
   newReleases: [],
   deferredPrompt: null,
   actionConfirmCb: null,
-  dynamicManifestBlobUrl: null,
   sessionUnlocked: false,
+  lastBackTapMs: 0,
   quoteCardPayload: null,
   quoteCardStyle: "royal",
 
-  // محرك القارئ
   reader: {
     open: false,
     hudVisible: false,
     hudTimer: null,
     readMinuteTimer: null,
+    selectionDebounce: null,
     focusMode: false,
     previewPercent: 0,
     previewLocked: false,
@@ -245,11 +249,23 @@ const state = {
 };
 
 /* ==========================================================================
-   3. أدوات مساعدة عامة + كشف تطبيق الأندرويد + الروابط الذكية والمشاركة
+   3. أدوات مساعدة + جسر إضافات الأندرويد الأصلية + الروابط الذكية
    ========================================================================== */
 
 const $ = (id) => document.getElementById(id);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+function getNativePlugins() {
+  return window.Capacitor?.Plugins || {};
+}
+
+function isRunningInNativeApp() {
+  if (window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform()) {
+    return true;
+  }
+  const ua = navigator.userAgent || "";
+  return /SaadNativeApp/i.test(ua);
+}
 
 function loadJsonLS(key, fallback) {
   try {
@@ -265,9 +281,7 @@ function loadJsonLS(key, fallback) {
 }
 
 function saveJsonLS(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch { /* ignore */ }
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
 }
 
 function scopeKey(base) {
@@ -283,6 +297,18 @@ function escapeHtml(val) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function stripHtmlTags(html) {
+  return String(html || "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function normalizeEmail(email) {
@@ -361,15 +387,6 @@ function getSaadBridgeUrl() {
   return (raw || DEFAULT_SAAD_BRIDGE_URL).replace(/\/+$/, "");
 }
 
-function isRunningInNativeApp() {
-  if (window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform()) {
-    return true;
-  }
-  const ua = navigator.userAgent || "";
-  if (/; wv\)/i.test(ua) || /SaadNativeApp/i.test(ua)) return true;
-  return false;
-}
-
 function buildSmartLink(type, id = "", extraParams = {}) {
   const base = `${getSaadBridgeUrl()}/go/${encodeURIComponent(type)}${id ? `/${encodeURIComponent(id)}` : ""}`;
   const qs = new URLSearchParams(extraParams).toString();
@@ -391,6 +408,15 @@ async function shareSmartLink({ title, text, url }) {
   } catch {
     showToast("رابط المشاركة", url, "info", 4200);
   }
+}
+
+async function openExternalUrl(url) {
+  if (!url) return;
+  const Browser = getNativePlugins().Browser;
+  if (isRunningInNativeApp() && Browser?.open) {
+    try { await Browser.open({ url }); return; } catch { /* fallback */ }
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
 }
 
 function getDeviceId() {
@@ -478,10 +504,11 @@ function compressImageFile(file, maxW = 160, maxH = 160, squareCrop = true, qual
 }
 
 /* ==========================================================================
-   4. التحميل الصامت للمحركات (App Shell) + الخزنة المحلية (IndexedDB)
+   4. التحميل المحلي لمحركات القراءة (أوفلاين كامل) + الخزنة المحلية (IndexedDB)
    ========================================================================== */
 
 const scriptPromises = {};
+let usingLocalPdf = false;
 
 function loadScriptOnce(src) {
   if (scriptPromises[src]) return scriptPromises[src];
@@ -493,8 +520,9 @@ function loadScriptOnce(src) {
     s.async = true;
     s.onload = () => resolve();
     s.onerror = () => {
+      s.remove();
       delete scriptPromises[src];
-      reject(new Error("تعذّر تحميل محرك القراءة — تأكد من الاتصال بالإنترنت."));
+      reject(new Error(`تعذّر تحميل ${src}`));
     };
     document.head.appendChild(s);
   });
@@ -502,25 +530,40 @@ function loadScriptOnce(src) {
 }
 
 async function ensurePdfEngine() {
-  if (!window.pdfjsLib) await loadScriptOnce(PDF_LIB_URL);
-  if (window.pdfjsLib) window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_WORKER_URL;
+  if (!window.pdfjsLib) {
+    try {
+      await loadScriptOnce(LOCAL_PDF_LIB_URL);
+      usingLocalPdf = true;
+    } catch {
+      await loadScriptOnce(CDN_PDF_LIB_URL);
+      usingLocalPdf = false;
+    }
+  }
+  if (window.pdfjsLib) {
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = usingLocalPdf ? LOCAL_PDF_WORKER_URL : CDN_PDF_WORKER_URL;
+  }
   return window.pdfjsLib;
 }
 
 async function ensureEpubEngine() {
-  if (!window.JSZip) await loadScriptOnce(JSZIP_LIB_URL);
-  if (typeof window.ePub !== "function") await loadScriptOnce(EPUB_LIB_URL);
+  if (!window.JSZip) {
+    try { await loadScriptOnce(LOCAL_JSZIP_LIB_URL); }
+    catch { await loadScriptOnce(CDN_JSZIP_LIB_URL); }
+  }
+  if (typeof window.ePub !== "function") {
+    try { await loadScriptOnce(LOCAL_EPUB_LIB_URL); }
+    catch { await loadScriptOnce(CDN_EPUB_LIB_URL); }
+  }
   return window.ePub;
 }
 
 function scheduleBackgroundEngineWarmup() {
-  if (state.offlineMode || !navigator.onLine) return;
   const run = () => {
-    loadScriptOnce(PDF_LIB_URL).catch(() => {});
-    loadScriptOnce(JSZIP_LIB_URL).then(() => loadScriptOnce(EPUB_LIB_URL)).catch(() => {});
+    ensurePdfEngine().catch(() => {});
+    ensureEpubEngine().catch(() => {});
   };
-  if ("requestIdleCallback" in window) window.requestIdleCallback(run, { timeout: 4500 });
-  else setTimeout(run, 2500);
+  if ("requestIdleCallback" in window) window.requestIdleCallback(run, { timeout: 3000 });
+  else setTimeout(run, 1500);
 }
 
 const VaultDB = (() => {
@@ -609,7 +652,7 @@ async function loadVaultIndex() {
 }
 
 /* ==========================================================================
-   5. الهوية، قفل المتصفح (App-Only)، وحالة عضوية «ص Pro»
+   5. الهوية، تأمين رابط الويب للمطور فقط، وحالة عضوية «ص Pro»
    ========================================================================== */
 
 function getProMembershipInfo() {
@@ -637,9 +680,8 @@ function getProMembershipInfo() {
     }
   });
 
-  const isPro = isGlobalPro || unlockedPartnerIds.size > 0;
   return {
-    isPro,
+    isPro: isGlobalPro || unlockedPartnerIds.size > 0,
     isGlobalPro,
     hasLifetime,
     latestExpiryMs,
@@ -647,10 +689,13 @@ function getProMembershipInfo() {
   };
 }
 
+// في المتصفح العام: يغلق التطبيق دائماً على شاشة تحميل الـ APK إلا للمطور المسجّل الدخول
 function checkAppOnlyGate() {
-  const locked = state.appSettings?.appOnlyMode === true && !isRunningInNativeApp() && !state.isAdmin;
   const overlay = $("app-only-gate-overlay");
   if (!overlay) return false;
+
+  const isNative = isRunningInNativeApp();
+  const locked = !isNative && !state.isAdmin;
 
   if (!locked) {
     overlay.classList.add("hidden");
@@ -669,6 +714,18 @@ function checkAppOnlyGate() {
   if (tgBtn) {
     if (tg) { tgBtn.href = tg; tgBtn.classList.remove("hidden"); }
     else tgBtn.classList.add("hidden");
+  }
+
+  // حقن زر خفي لدخول المطور فقط في أسفل البوابة
+  const card = overlay.querySelector(".app-only-card");
+  if (card && !$("btn-app-only-dev-login")) {
+    const devBtn = document.createElement("button");
+    devBtn.type = "button";
+    devBtn.id = "btn-app-only-dev-login";
+    devBtn.className = "app-only-dev-btn";
+    devBtn.textContent = "دخول المطور";
+    devBtn.addEventListener("click", () => triggerGoogleLogin());
+    card.appendChild(devBtn);
   }
 
   overlay.classList.remove("hidden");
@@ -730,7 +787,6 @@ function applyAppBranding() {
   $("btn-open-partners-portal")?.classList.toggle("hidden", !showPartnersPortal);
   $("partners-portal-sep")?.classList.toggle("hidden", !showPartnersPortal);
 
-  // شارة Pro في الشريط العلوي
   const pro = getProMembershipInfo();
   $("topbar-pro-badge")?.classList.toggle("hidden", !pro.isPro);
 
@@ -770,7 +826,7 @@ function applyOfflineModeUI() {
 }
 
 /* ==========================================================================
-   6. البوابات (الشروط + البصمة + ملفات Netflix مع PIN) والوثائق وبوابة الشركاء
+   6. البوابات (الشروط + البصمة الأصلية للهاتف + ملفات Netflix مع PIN)
    ========================================================================== */
 
 function openLegalModal(kind = "terms") {
@@ -802,21 +858,21 @@ function openLegalModal(kind = "terms") {
   if (kind === "privacy") {
     $("legal-modal-title").textContent = `سياسة الخصوصية في تطبيق «${appName}»`;
     $("legal-modal-body").innerHTML = `
-      <h4>1. البيانات التي نحفظها</h4>
-      <p>نحفظ بيانات حسابك الأساسية عند الدخول بـ Google (الاسم، البريد، الصورة، واسم المدرسة اختيارياً)، إضافة لتقدم القراءة، التظليلات، الإشارات، تذاكر الدعم، وقائمة الأجهزة لضبط حد الأجهزة.</p>
-      <h4>2. ملفات جهازك وحلقاتك المنزّلة</h4>
-      <p>الكتب الشخصية المستوردة من جهازك وحلقات البودكاست المنزّلة تُحفظ محلياً داخل خزنة جهازك ولا تُرفع لأي خادم خارجي.</p>
-      <h4>3. بصمة الهاتف ورمز PIN</h4>
-      <p>قفل البصمة يعمل محلياً عبر أمان هاتفك (WebAuthn)، ورموز PIN للملفات الشخصية تُحفظ لحماية خصوصية كل فرد داخل الحساب الواحد.</p>`;
+      <h4>1. خصوصية ملفات جهازك</h4>
+      <p>لا يتصفح تطبيق «ص» ملفات هاتفك ولا يصل إليها؛ يقتصر الأمر على الكتب التي تختار استيرادها بنفسك فتُحفظ محلياً داخل خزنة التطبيق لقراءتها وتنظيمها بدون إنترنت.</p>
+      <h4>2. بيانات الحساب</h4>
+      <p>نحفظ بيانات حسابك الأساسية عند الدخول بـ Google مع تقدم القراءة والتظليلات والإشارات وتذاكر الدعم لضبط المزامنة وحد الأجهزة.</p>
+      <h4>3. قفل البصمة ورمز PIN</h4>
+      <p>قفل البصمة يعمل مباشرة عبر نظام الحماية الأصلي في هاتفك ولا يُرسل أي بيانات حيوية لأي خادم خارجي.</p>`;
     return openModal("modal-legal");
   }
 
   $("legal-modal-title").textContent = `شروط الاستخدام وحقوق القراء في «${appName}»`;
   $("legal-modal-body").innerHTML = `
-    <h4>1. طبيعة منصة «${appName}»</h4>
+    <h4>1. طبيعة منصة «ص»</h4>
     <p>منصة قراءة رقمية محمية وعالم بودكاست عربي وعالمي تجمع ملفاتك الشخصية وإصدارات دور النشر والمكتبات الرقمية والمناهج الدراسية.</p>
     <h4>2. حماية حقوق النشر والمحتوى</h4>
-    <p>يُمنع نسخ أو تصوير أو إعادة توزيع الكتب المحمية؛ وتُفعّل حماية الشاشة داخل تطبيق الأندرويد صوناً لحقوق المؤلفين ودور النشر.</p>
+    <p>يُمنع نسخ أو تصوير أو إعادة توزيع الكتب المحمية؛ وتُفعّل حماية الشاشة على مستوى النظام داخل تطبيق الأندرويد صوناً لحقوق المؤلفين ودور النشر.</p>
     <h4>3. سياسة فك الارتباط العادل</h4>
     <p>في حال انتهاء استضافة أي شريك، يتوقف استقبال الاشتراكات الجديدة له، ويحتفظ المشتركون الحاليون بالوصول لكتبهم حتى نهاية اشتراكهم الساري.</p>`;
   openModal("modal-legal");
@@ -828,9 +884,25 @@ function checkTermsGate() {
   return accepted;
 }
 
+// البصمة الأصلية للهاتف عبر إضافة SaadBiometric داخل الأندرويد (مع بديل WebAuthn للويب)
 async function registerDeviceBiometric() {
+  const nativeBio = getNativePlugins().SaadBiometric;
+  if (isRunningInNativeApp() && nativeBio) {
+    const avail = await nativeBio.isAvailable();
+    if (!avail?.available) {
+      throw new Error("فعّل البصمة أو قفل الشاشة في إعدادات هاتفك أولاً.");
+    }
+    const res = await nativeBio.authenticate({
+      title: "تفعيل قفل تطبيق ص",
+      subtitle: "تحقق ببصمتك أو قفل الشاشة لحماية مكتبتك"
+    });
+    if (!res?.verified) throw new Error("لم يتم التحقق من هوية الجهاز.");
+    localStorage.setItem(LS_KEYS.biometricCred, "native_android");
+    return true;
+  }
+
   if (!window.PublicKeyCredential || !navigator.credentials) {
-    throw new Error("هذا الجهاز لا يدعم قفل البصمة عبر الويب.");
+    throw new Error("قفل البصمة متاح داخل تطبيق الأندرويد الرسمي.");
   }
   const challenge = new Uint8Array(32);
   crypto.getRandomValues(challenge);
@@ -854,6 +926,16 @@ async function registerDeviceBiometric() {
 }
 
 async function verifyDeviceBiometric() {
+  const nativeBio = getNativePlugins().SaadBiometric;
+  if (isRunningInNativeApp() && nativeBio) {
+    const res = await nativeBio.authenticate({
+      title: "فتح تطبيق ص",
+      subtitle: "تحقق ببصمتك أو قفل الشاشة للمتابعة"
+    });
+    if (!res?.verified) throw new Error("أُلغي التحقق الأمني.");
+    return true;
+  }
+
   const rawArr = loadJsonLS(LS_KEYS.biometricCred, []);
   if (!Array.isArray(rawArr) || !rawArr.length || !window.PublicKeyCredential) return true;
   const challenge = new Uint8Array(32);
@@ -870,8 +952,21 @@ async function verifyDeviceBiometric() {
 }
 
 function checkBiometricLockGate() {
-  const shouldLock = state.prefs.biometricLockEnabled && !state.sessionUnlocked && loadJsonLS(LS_KEYS.biometricCred, []).length > 0;
+  const hasCred = Boolean(localStorage.getItem(LS_KEYS.biometricCred));
+  const shouldLock = Boolean(state.prefs.biometricLockEnabled && !state.sessionUnlocked && hasCred);
   $("lock-screen-overlay")?.classList.toggle("hidden", !shouldLock);
+
+  if (shouldLock && isRunningInNativeApp() && getNativePlugins().SaadBiometric) {
+    setTimeout(() => {
+      verifyDeviceBiometric()
+        .then(() => {
+          state.sessionUnlocked = true;
+          $("lock-screen-overlay")?.classList.add("hidden");
+          checkMultiProfileGate();
+        })
+        .catch(() => {});
+    }, 220);
+  }
   return !shouldLock;
 }
 
@@ -1000,17 +1095,23 @@ async function loadAppSettingsAndCatalog() {
   if (isEffectiveOffline()) return;
 
   try {
-    const [appSnap, partnersSnap, booksSnap, authorsSnap] = await Promise.all([
-      getDoc(doc(db, "settings", "app")).catch(() => null),
-      getDocs(collection(db, "partners")).catch(() => null),
-      getDocs(collection(db, "books")).catch(() => null),
-      getDocs(collection(db, "authors")).catch(() => null)
-    ]);
-
+    const appSnap = await getDoc(doc(db, "settings", "app")).catch(() => null);
     if (appSnap?.exists()) {
       state.appSettings = appSnap.data();
       saveJsonLS(LS_KEYS.appSettingsCache, state.appSettings);
     }
+
+    // حماية قصوى: لا نجلب الكتب أبداً في المتصفح العام إلا إذا كان المستخدم هو المطور أو داخل التطبيق
+    if (!isRunningInNativeApp() && !state.isAdmin) {
+      applyAppBranding();
+      return;
+    }
+
+    const [partnersSnap, booksSnap, authorsSnap] = await Promise.all([
+      getDocs(collection(db, "partners")).catch(() => null),
+      getDocs(collection(db, "books")).catch(() => null),
+      getDocs(collection(db, "authors")).catch(() => null)
+    ]);
 
     if (partnersSnap) {
       state.partners = partnersSnap.docs
@@ -1105,6 +1206,15 @@ async function syncUserCloudData(user) {
       getDocs(query(collection(db, "supportTickets"), where("uid", "==", user.uid))).catch(() => null)
     ]);
 
+    const backupList = Array.isArray(accessSnap?.data()?.backupAdmins) ? accessSnap.data().backupAdmins.map(normalizeEmail) : [];
+    state.isAdmin = email === "rawialshamal@gmail.com" || backupList.includes(email);
+
+    if (!isRunningInNativeApp() && !state.isAdmin) {
+      await signOut(auth).catch(() => {});
+      showToast("الدخول من التطبيق فقط", "حمّل تطبيق ص للأندرويد للوصول إلى حسابك ومكتبتك.", "warning", 4200);
+      return;
+    }
+
     const existingDoc = userSnap?.exists() ? userSnap.data() : {};
     state.userDoc = {
       name: existingDoc.name || user.displayName || email.split("@")[0],
@@ -1138,9 +1248,6 @@ async function syncUserCloudData(user) {
     state.streak = state.userDoc.streak || { count: 0, lastDay: "" };
 
     ["prefs", "library", "shelves", "followed", "followedAuthors", "curriculum", "flashcards", "planner", "subprofiles", "streak"].forEach(saveScopedLocalState);
-
-    const backupList = Array.isArray(accessSnap?.data()?.backupAdmins) ? accessSnap.data().backupAdmins.map(normalizeEmail) : [];
-    state.isAdmin = email === "rawialshamal@gmail.com" || backupList.includes(email);
 
     await registerCurrentDevice(userRef);
 
@@ -1191,6 +1298,10 @@ async function syncUserCloudData(user) {
       devices: state.devices,
       lastSeenAt: serverTimestamp()
     }, { merge: true }).catch(() => {});
+
+    if (state.isAdmin && !isRunningInNativeApp()) {
+      await loadAppSettingsAndCatalog();
+    }
 
     verifyExternalPartnerBridges(email);
     computeFollowedNewReleases();
@@ -1349,7 +1460,7 @@ async function persistBookProgress(book, data) {
 }
 
 /* ==========================================================================
-   8. الخوارزمية متعددة المحاور (الجمهور + الذائقة + الصاعد) والبحث الذكي الشامل
+   8. الخوارزمية متعددة المحاور والبحث الذكي الشامل
    ========================================================================== */
 
 function computeTasteProfile() {
@@ -1389,7 +1500,6 @@ function getEngagementScore(book) {
   return (avg * Math.log2(rCnt + 2) * 3.4) + (revCnt * 1.8) + (likes * 0.9) + (reads * 0.25) + Math.log2(partnerFollowers + 1);
 }
 
-// المحور 1: الأكثر رواجاً وتفاعلاً (زخم جماهيري عام بغض النظر عن ذائقة القارئ)
 function getTrendingBooks(limitCount = 10) {
   return getGeneralCloudBooks()
     .map((b) => ({ book: b, score: getEngagementScore(b) }))
@@ -1398,7 +1508,6 @@ function getTrendingBooks(limitCount = 10) {
     .map((x) => x.book);
 }
 
-// المحور 2: مختارة تفهم ذائقتك
 function getRecommendedBooks(limitCount = 10) {
   const taste = computeTasteProfile();
   const candidates = getGeneralCloudBooks().filter((b) => state.myLibrary[b.id]?.status !== "finished");
@@ -1417,7 +1526,6 @@ function getRecommendedBooks(limitCount = 10) {
     .map((x) => x.book);
 }
 
-// المحور 3: إصدارات صاعدة وحديثة تستحق الاكتشاف
 function getRisingNewBooks(limitCount = 10) {
   const now = Date.now();
   return getGeneralCloudBooks()
@@ -1639,8 +1747,106 @@ function recordSearchQuery(q) {
 }
 
 /* ==========================================================================
-   9. عالم البودكاست العربي والعالمي + مشغل الخلفية + Media Session API
+   9. عالم البودكاست المباشر (CapacitorHttp + iTunes API + محلل RSS محلي)
    ========================================================================== */
+
+async function httpGetJsonDirect(url) {
+  const CapHttp = getNativePlugins().CapacitorHttp;
+  if (isRunningInNativeApp() && CapHttp?.get) {
+    const res = await CapHttp.get({
+      url,
+      headers: { "Accept": "application/json", "User-Agent": "SaadReaderApp/3.5" }
+    });
+    if (res.status >= 200 && res.status < 300) {
+      return typeof res.data === "string" ? JSON.parse(res.data) : res.data;
+    }
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.json();
+}
+
+async function httpGetTextDirect(url) {
+  const CapHttp = getNativePlugins().CapacitorHttp;
+  if (isRunningInNativeApp() && CapHttp?.get) {
+    const res = await CapHttp.get({
+      url,
+      headers: { "Accept": "application/rss+xml, application/xml, text/xml, */*", "User-Agent": "SaadReaderApp/3.5" }
+    });
+    if (res.status >= 200 && res.status < 300) {
+      return typeof res.data === "string" ? res.data : JSON.stringify(res.data);
+    }
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.text();
+}
+
+function mapItunesPodcasts(items) {
+  const seen = new Set();
+  const out = [];
+  for (const item of items || []) {
+    if (!item?.feedUrl) continue;
+    const id = String(item.collectionId || item.trackId || item.feedUrl);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      title: item.collectionName || item.trackName || "بودكاست",
+      author: item.artistName || "",
+      artwork: item.artworkUrl600 || item.artworkUrl100 || "",
+      feedUrl: item.feedUrl,
+      genre: item.primaryGenreName || ""
+    });
+  }
+  return out;
+}
+
+function parseRssXmlToPodcast(xmlStr, fallbackShow) {
+  const docXml = new DOMParser().parseFromString(xmlStr, "text/xml");
+  const channel = docXml.querySelector("channel");
+  if (!channel) throw new Error("تنسيق خلاصة RSS غير مدعوم.");
+
+  const chTitle = channel.querySelector("title")?.textContent?.trim() || fallbackShow?.title || "بودكاست";
+  const chDesc = stripHtmlTags(channel.querySelector("description")?.textContent || "");
+  const itunesImgEl = channel.getElementsByTagName("itunes:image")[0];
+  const chImage = itunesImgEl?.getAttribute("href") || channel.querySelector("image > url")?.textContent?.trim() || fallbackShow?.artwork || "";
+
+  const items = Array.from(channel.querySelectorAll("item")).slice(0, 60);
+  const episodes = [];
+
+  items.forEach((item, idx) => {
+    const enc = item.querySelector("enclosure");
+    const audioUrl = enc?.getAttribute("url") || "";
+    if (!audioUrl) return;
+
+    const title = item.querySelector("title")?.textContent?.trim() || `الحلقة ${idx + 1}`;
+    const rawDesc = item.querySelector("description")?.textContent || item.getElementsByTagName("itunes:summary")[0]?.textContent || "";
+    const pubDate = item.querySelector("pubDate")?.textContent?.trim() || "";
+    const durRaw = item.getElementsByTagName("itunes:duration")[0]?.textContent?.trim() || "";
+    const epImg = item.getElementsByTagName("itunes:image")[0]?.getAttribute("href") || chImage;
+    const guid = item.querySelector("guid")?.textContent?.trim() || audioUrl;
+
+    let duration = durRaw;
+    if (/^\d+$/.test(durRaw)) duration = formatClock(Number(durRaw));
+
+    episodes.push({
+      id: `ep_${btoa(unescape(encodeURIComponent(guid))).replace(/[^a-zA-Z0-9]/g, "").slice(0, 26)}`,
+      title,
+      description: stripHtmlTags(rawDesc).slice(0, 260),
+      audioUrl,
+      pubDate,
+      duration,
+      podcastId: fallbackShow?.id || "",
+      podcastTitle: chTitle,
+      image: epImg || chImage
+    });
+  });
+
+  return { podcast: { title: chTitle, description: chDesc, image: chImage }, episodes };
+}
 
 const PodcastPlayer = (() => {
   const audio = new Audio();
@@ -1666,10 +1872,7 @@ const PodcastPlayer = (() => {
     const ep = state.podcasts.currentEpisode;
     const bar = $("podcast-mini-player");
     if (!bar) return;
-    if (!ep) {
-      bar.classList.add("hidden");
-      return;
-    }
+    if (!ep) { bar.classList.add("hidden"); return; }
     bar.classList.remove("hidden");
     $("pmp-art").src = ep.image || "";
     $("pmp-title").textContent = ep.title || "";
@@ -1686,12 +1889,9 @@ const PodcastPlayer = (() => {
     if (!ep) return;
     state.podcasts.currentEpisode = ep;
 
-    // التحقق من وجود الحلقة منزّلة محلياً في IndexedDB
     let srcUrl = ep.audioUrl;
     const cached = await VaultDB.getPodcast(ep.id).catch(() => null);
-    if (cached?.blob) {
-      srcUrl = URL.createObjectURL(cached.blob);
-    }
+    if (cached?.blob) srcUrl = URL.createObjectURL(cached.blob);
 
     audio.src = srcUrl;
     audio.playbackRate = state.podcasts.speed || 1;
@@ -1704,17 +1904,13 @@ const PodcastPlayer = (() => {
     };
 
     audio.onerror = () => {
-      // محاولة البث عبر بروكسي الجسر السحابي عند تعذّر الرابط المباشر
       if (!audio.src.includes("/podcast/audio") && ep.audioUrl) {
         audio.src = `${getSaadBridgeUrl()}/podcast/audio?url=${encodeURIComponent(ep.audioUrl)}`;
         audio.play().catch(() => {});
       }
     };
 
-    try {
-      await audio.play();
-    } catch { /* user interaction fallback */ }
-
+    try { await audio.play(); } catch { /* ignore */ }
     updateMediaSession(ep);
     syncMiniPlayerUI();
   }
@@ -1763,20 +1959,29 @@ const PodcastPlayer = (() => {
 })();
 
 async function loadPodcastCatalog(category = "arabic") {
-  if (isEffectiveOffline()) return;
+  if (isEffectiveOffline()) return renderPodcastsView();
   const targetKey = category === "global" ? "globalList" : "arabicList";
   if (state.podcasts[targetKey].length > 0) return renderPodcastsView();
 
   $("podcasts-loading")?.classList.remove("hidden");
   $("podcasts-grid")?.classList.add("hidden");
   try {
-    const res = await fetch(`${getSaadBridgeUrl()}/podcast/top?category=${encodeURIComponent(category)}`);
-    const data = await res.json();
-    if (data.ok && Array.isArray(data.results)) {
-      state.podcasts[targetKey] = data.results;
+    const itunesUrl = category === "global"
+      ? "https://itunes.apple.com/search?media=podcast&term=podcast&country=US&limit=30"
+      : "https://itunes.apple.com/search?media=podcast&term=%D8%A8%D9%88%D8%AF%D9%83%D8%A7%D8%B3%D8%AA&country=SA&limit=32";
+
+    let list = [];
+    try {
+      const data = await httpGetJsonDirect(itunesUrl);
+      list = mapItunesPodcasts(data?.results || []);
+    } catch {
+      const res = await fetch(`${getSaadBridgeUrl()}/podcast/top?category=${encodeURIComponent(category)}`);
+      const data = await res.json();
+      if (data?.ok && Array.isArray(data.results)) list = data.results;
     }
+    state.podcasts[targetKey] = list;
   } catch (err) {
-    showToast("تعذّر جلب البودكاست", err.message, "warning");
+    showToast("تعذّر جلب البودكاست", "تأكد من اتصالك بالإنترنت ثم حاول مجدداً.", "warning");
   } finally {
     $("podcasts-loading")?.classList.add("hidden");
     $("podcasts-grid")?.classList.remove("hidden");
@@ -1797,9 +2002,17 @@ async function searchPodcasts(term) {
   $("podcasts-home-panel")?.classList.remove("hidden");
 
   try {
-    const res = await fetch(`${getSaadBridgeUrl()}/podcast/search?q=${encodeURIComponent(q)}&limit=28`);
-    const data = await res.json();
-    state.podcasts.searchList = data.ok && Array.isArray(data.results) ? data.results : [];
+    const itunesUrl = `https://itunes.apple.com/search?media=podcast&term=${encodeURIComponent(q)}&limit=30`;
+    let list = [];
+    try {
+      const data = await httpGetJsonDirect(itunesUrl);
+      list = mapItunesPodcasts(data?.results || []);
+    } catch {
+      const res = await fetch(`${getSaadBridgeUrl()}/podcast/search?q=${encodeURIComponent(q)}&limit=28`);
+      const data = await res.json();
+      if (data?.ok && Array.isArray(data.results)) list = data.results;
+    }
+    state.podcasts.searchList = list;
   } catch (err) {
     showToast("تعذّر البحث في البودكاست", err.message, "error");
   } finally {
@@ -1824,16 +2037,27 @@ async function openPodcastShow(showObj) {
   syncPodcastFollowBtn();
 
   try {
-    const res = await fetch(`${getSaadBridgeUrl()}/podcast/feed?url=${encodeURIComponent(showObj.feedUrl)}`);
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error || "تعذّر قراءة خلاصة البودكاست.");
-    if (data.podcast?.description) $("pod-detail-desc").textContent = data.podcast.description;
-    state.podcasts.activeEpisodes = (data.episodes || []).map((ep) => ({
-      ...ep,
-      podcastId: showObj.id,
-      podcastTitle: showObj.title || data.podcast?.title || "",
-      image: ep.image || showObj.artwork || data.podcast?.image || ""
-    }));
+    let parsed = null;
+    try {
+      const xmlText = await httpGetTextDirect(showObj.feedUrl);
+      parsed = parseRssXmlToPodcast(xmlText, showObj);
+    } catch {
+      const res = await fetch(`${getSaadBridgeUrl()}/podcast/feed?url=${encodeURIComponent(showObj.feedUrl)}`);
+      const data = await res.json();
+      if (!data?.ok) throw new Error(data?.error || "تعذّر قراءة خلاصة البودكاست.");
+      parsed = {
+        podcast: data.podcast || {},
+        episodes: (data.episodes || []).map((ep) => ({
+          ...ep,
+          podcastId: showObj.id,
+          podcastTitle: showObj.title || data.podcast?.title || "",
+          image: ep.image || showObj.artwork || data.podcast?.image || ""
+        }))
+      };
+    }
+
+    $("pod-detail-desc").textContent = parsed.podcast?.description || "لا يوجد وصف مضاف لهذا البرنامج.";
+    state.podcasts.activeEpisodes = parsed.episodes || [];
     renderPodcastEpisodes();
   } catch (err) {
     $("pod-episodes-list").innerHTML = `<div class="empty-state"><p class="empty-state-title">تعذّر تحميل الحلقات</p><p class="empty-state-desc">${escapeHtml(err.message)}</p></div>`;
@@ -1852,13 +2076,8 @@ function syncPodcastFollowBtn() {
 function toggleFollowPodcast(show) {
   if (!show?.id) return;
   const exists = state.podcasts.followed.some((p) => p.id === show.id);
-  if (exists) {
-    state.podcasts.followed = state.podcasts.followed.filter((p) => p.id !== show.id);
-  } else {
-    state.podcasts.followed.unshift({
-      id: show.id, title: show.title, author: show.author, artwork: show.artwork, feedUrl: show.feedUrl
-    });
-  }
+  if (exists) state.podcasts.followed = state.podcasts.followed.filter((p) => p.id !== show.id);
+  else state.podcasts.followed.unshift({ id: show.id, title: show.title, author: show.author, artwork: show.artwork, feedUrl: show.feedUrl });
   saveJsonLS(LS_KEYS.followedPodcasts, state.podcasts.followed);
   syncPodcastFollowBtn();
   showToast(exists ? "أُلغيت متابعة البرنامج" : "تمت المتابعة ✓", "", "success", 2000);
@@ -1872,10 +2091,19 @@ async function downloadPodcastEpisode(ep) {
 
   showToast("جاري تنزيل الحلقة...", ep.title, "info", 2600);
   try {
-    const proxyUrl = `${getSaadBridgeUrl()}/podcast/audio?url=${encodeURIComponent(ep.audioUrl)}`;
-    const res = await fetch(proxyUrl);
-    if (!res.ok) throw new Error(`فشل التنزيل (${res.status})`);
-    const blob = await res.blob();
+    let blob = null;
+    try {
+      const res = await fetch(ep.audioUrl);
+      if (res.ok) blob = await res.blob();
+    } catch { /* fallback to bridge */ }
+
+    if (!blob) {
+      const proxyUrl = `${getSaadBridgeUrl()}/podcast/audio?url=${encodeURIComponent(ep.audioUrl)}`;
+      const res = await fetch(proxyUrl);
+      if (!res.ok) throw new Error(`فشل التنزيل (${res.status})`);
+      blob = await res.blob();
+    }
+
     await VaultDB.putPodcast({
       id: ep.id,
       title: ep.title,
@@ -1996,7 +2224,7 @@ function renderPodcastsView() {
 }
 
 /* ==========================================================================
-   10. استيراد الكتب المحلية وتعديل بياناتها وإدارة الرفوف المخصصة
+   10. استيراد الكتب المحلية بخصوصية كاملة وإدارة الرفوف المخصصة
    ========================================================================== */
 
 async function extractLocalBookMeta(file, buffer) {
@@ -2075,7 +2303,7 @@ async function handleImportLocalFiles(fileList) {
     await persistLibraryAndShelves();
     await loadVaultIndex();
     renderAllViews();
-    showToast("أُضيف إلى مكتبتك", `تم حفظ ${added} ملف بنجاح.`, "success");
+    showToast("أُضيف إلى مكتبتك", `تم حفظ ${added} ملف بنجاح بدون إنترنت.`, "success");
     if (added === 1 && lastBookId) openBookPage(lastBookId);
   }
 }
@@ -2143,11 +2371,11 @@ function renderCustomShelvesModalList() {
 
 /* ==================== نهاية الجزء 1 من 2 (الصق الجزء 2 أسفل هذا السطر مباشرة) ==================== */
 /* ==========================================================================
-   تطبيق «ص» (saad-app) — المحرك البرمجي الشامل v3.0 (الجزء 2 من 2)
+   تطبيق «ص» (saad-app) — المحرك البرمجي الشامل v3.5 (الجزء 2 من 2)
    - عرض العوالم الستة + صفحة المؤلف + فصول المناهج وأدوات الطالب
-   - القارئ المحسّن: إصلاح قفز أرقام صفحات PDF + طبقة النص للتظليل + المعاينة المجانية
-   - استوديو بطاقات الاقتباس + المعجم والترجمة الفورية + السطر الموجّه + مؤقت الإنجاز
-   - مركز الدعم وتحديث بيانات الكتّاب + محرك صوتيات الطبيعة الحديث + الروابط العميقة
+   - القارئ المحسّن: إصلاح تظليل الكلمات العربية في PDF + ثبات رقم الصفحة + المعاينة
+   - استوديو بطاقات الاقتباس + المعجم الفوري + صوتيات الطبيعة
+   - التكامل الأصلي مع أندرويد: دخول Google بلمسة واحدة + زر الرجوع + الروابط العميقة
    ========================================================================== */
 
 /* ==========================================================================
@@ -2289,7 +2517,6 @@ function buildBookCardHtml(book) {
   const partner = getPartnerById(book.partnerId);
   const isCurr = Boolean(book.isCurriculum || partner?.type === "curriculum");
 
-  // تمييز بصري واضح على الأغلفة بين المجاني والمدفوع (Pro) والمفتوح للمشتركين
   let topChip = "";
   if (book.isLocal) {
     topChip = `<span class="book-mini-chip">${escapeHtml(String(book.format || "pdf").toUpperCase())}</span>`;
@@ -2405,7 +2632,7 @@ function renderLibraryView() {
     <div class="empty-state">
       <span class="ms-icon" style="font-size:42px;color:var(--brand);opacity:0.55;">shelves</span>
       <p class="empty-state-title">مكتبتك الخاصة تنتظر اختياراتك</p>
-      <p class="empty-state-desc">أضف ملفات PDF أو EPUB من جهازك، أو تصفّح «استكشاف» لضم الكتب التي تعجبك.</p>
+      <p class="empty-state-desc">اختر ملف PDF أو EPUB من جهازك لإضافته بخصوصية تامة، أو تصفّح «استكشاف» لضم الكتب التي تعجبك.</p>
       <div class="inline-actions" style="justify-content:center;margin-top:14px;">
         <button type="button" class="btn btn-primary btn-sm" id="btn-empty-import-local">
           <span class="ms-icon">upload_file</span><span>إضافة ملف من جهازي</span>
@@ -2559,7 +2786,6 @@ async function toggleFollowPartner(partnerId) {
   showToast(exists ? "تم إلغاء المتابعة" : "تمت المتابعة ✓", exists ? "" : "سيصلك تنبيه فور صدور أي كتاب جديد.", "success", 2200);
 }
 
-/* --- صفحة المؤلف المستقلة (أيقونة افتراضية أو صورة مخصصة) --- */
 function openAuthorPage(rawAuthorName) {
   const name = String(rawAuthorName || "").trim();
   if (!name || name === "ملف من جهازك") return;
@@ -2622,7 +2848,6 @@ async function toggleFollowAuthor(authorName) {
   showToast(exists ? "أُلغيت المتابعة" : "تمت متابعة المؤلف ✓", "", "success", 2000);
 }
 
-/* --- قسم المناهج الدراسية (صفحة واحدة + فصول مرنة + أدوات الطالب) --- */
 function renderCurriculaView() {
   const curricula = getCurriculumPartners();
   const adopted = curricula.find((c) => c.id === state.myCurriculumId) || null;
@@ -3324,7 +3549,6 @@ function renderProfileView() {
     if (photo) { av.src = photo; av.classList.remove("hidden"); letEl.classList.add("hidden"); }
     else { av.classList.add("hidden"); letEl.textContent = displayName.slice(0, 1); letEl.classList.remove("hidden"); }
 
-    // بطاقة العضوية البصرية (Pro ذهبية مقابل عادية)
     const banner = $("prof-membership-card");
     if (banner) {
       banner.className = `membership-banner ${pro.isPro ? "is-pro" : "is-free"}`;
@@ -3429,21 +3653,18 @@ function renderQuoteCardCanvas() {
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, W, H);
 
-  // إطار داخلي أنيق
   ctx.strokeStyle = st.accent;
   ctx.globalAlpha = 0.45;
   ctx.lineWidth = 3;
   ctx.strokeRect(42, 42, W - 84, H - 84);
   ctx.globalAlpha = 1;
 
-  // علامة الاقتباس
   ctx.fillStyle = st.accent;
   ctx.font = "bold 96px Amiri, serif";
   ctx.textAlign = "right";
   ctx.direction = "rtl";
   ctx.fillText("«", W - 78, 155);
 
-  // التفاف النص العربي تلقائياً
   ctx.fillStyle = st.fg;
   const quoteStr = data.text.slice(0, 320);
   const fontSize = quoteStr.length > 200 ? 34 : quoteStr.length > 110 ? 40 : 48;
@@ -3471,7 +3692,6 @@ function renderQuoteCardCanvas() {
     ctx.fillText(line, W / 2, startY + idx * lineH);
   });
 
-  // تذييل الكتاب والمؤلف وشعار ص
   ctx.fillStyle = st.accent;
   ctx.font = "700 28px Tajawal, sans-serif";
   ctx.fillText(data.bookTitle.slice(0, 50), W / 2, H - 140);
@@ -3508,8 +3728,7 @@ async function openDictionaryModal(rawText) {
   }
 
   try {
-    const res = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(langPair)}`);
-    const data = await res.json();
+    const data = await httpGetJsonDirect(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(langPair)}`);
     const translated = data?.responseData?.translatedText || "";
     const extraMatches = (data?.matches || [])
       .map((m) => m.translation)
@@ -3542,7 +3761,6 @@ function openSupportModal(defaultType = "support", prefillAuthorName = "") {
 
   $("sup-author-fields")?.classList.toggle("hidden", defaultType !== "author_update");
 
-  // قنوات التواصل المباشرة (واتساب / بريد) من لوحة التحكم
   const directBox = $("support-direct-links");
   const wa = String(state.appSettings?.supportWhatsapp || "").replace(/[^\d]/g, "");
   const em = String(state.appSettings?.supportEmail || "").trim();
@@ -3676,7 +3894,7 @@ async function downloadBookToOfflineVault(book) {
 }
 
 /* ==========================================================================
-   16. القارئ الاحترافي (إصلاح رقم الصفحة في PDF + TextLayer للتظليل + أدوات متكاملة)
+   16. القارئ الاحترافي (طبقة النص الرسمية لـ PDF لتظليل كلمات عربية متصلة)
    ========================================================================== */
 
 function clearHudTimer() {
@@ -3813,11 +4031,10 @@ async function openBookReader(bookId, jumpTarget = null, previewPct = 0) {
     $("pdf-zoom-controls")?.classList.toggle("hidden", format !== "pdf");
     $("epub-typo-controls")?.classList.toggle("hidden", format === "pdf");
 
-    // توضيح صريح لأدوات التظليل حسب صيغة الكتاب
     const fmtHint = $("reader-format-hint");
     if (fmtHint) {
       fmtHint.textContent = format === "pdf"
-        ? "ملف PDF: حدّد النص للتظليل والترجمة (وللكتب المصوّرة استخدم زر الاقتباس ❝ لحفظ ملاحظة للصفحة)."
+        ? "ملف PDF: اضغط مطوّلاً لتحديد جملة وتظليلها (وللكتب المصوّرة استخدم زر الاقتباس ❝ لحفظ ملاحظة للصفحة)."
         : "ملف EPUB: حدّد أي سطر للتظليل، الترجمة الفورية، أو صناعة بطاقة اقتباس فنية.";
     }
 
@@ -3827,7 +4044,6 @@ async function openBookReader(bookId, jumpTarget = null, previewPct = 0) {
     $("reader-loading").classList.add("hidden");
     updateReaderBookmarkIcon();
 
-    // مؤقت احتساب دقائق القراءة اليومية كل 60 ثانية
     state.reader.readMinuteTimer = setInterval(() => {
       if (state.reader.open && !document.hidden) {
         incrementTodayReadingMinutes(1);
@@ -3848,6 +4064,7 @@ async function openBookReader(bookId, jumpTarget = null, previewPct = 0) {
 function destroyActiveReaderEngine() {
   clearHudTimer();
   if (state.reader.readMinuteTimer) { clearInterval(state.reader.readMinuteTimer); state.reader.readMinuteTimer = null; }
+  if (state.reader.selectionDebounce) { clearTimeout(state.reader.selectionDebounce); state.reader.selectionDebounce = null; }
   if (state.reader.pdfScrollRaf) { cancelAnimationFrame(state.reader.pdfScrollRaf); state.reader.pdfScrollRaf = null; }
   try { state.reader.pdfObserver?.disconnect(); } catch { /* ignore */ }
   try { state.reader.rendition?.destroy(); state.reader.epubBook?.destroy(); } catch { /* ignore */ }
@@ -3879,20 +4096,23 @@ function closeBookReader() {
   if (state.activeView === "book" && state.activeBookId) openBookPage(state.activeBookId, false);
 }
 
-/* --- 16.1 محرك PDF (فصل التحميل المسبق عن حساب الصفحة الحالية + طبقة النص للتظليل) --- */
+/* --- 16.1 محرك PDF المحسّن (طبقة نص رسمية متصلة للكلمات العربية + عمل أوفلاين كامل) --- */
 async function initPdfReader(book, buffer, jumpTarget) {
   const pdfjs = await ensurePdfEngine();
   const viewer = $("pdf-viewer");
   viewer.classList.remove("hidden");
 
-  const pdfDoc = await pdfjs.getDocument({
+  const docOpts = {
     data: buffer.slice(0),
-    cMapUrl: PDF_CMAP_URL,
-    cMapPacked: true,
-    standardFontDataUrl: PDF_STD_FONTS_URL,
     useSystemFonts: true
-  }).promise;
+  };
+  if (!isEffectiveOffline()) {
+    docOpts.cMapUrl = PDF_CMAP_URL;
+    docOpts.cMapPacked = true;
+    docOpts.standardFontDataUrl = PDF_STD_FONTS_URL;
+  }
 
+  const pdfDoc = await pdfjs.getDocument(docOpts).promise;
   state.reader.pdfDoc = pdfDoc;
   state.reader.pdfTotal = pdfDoc.numPages || 1;
   state.reader.pdfScale = 1.0;
@@ -3974,7 +4194,6 @@ async function buildPdfLayout() {
     }
     container.appendChild(frag);
 
-    // هذا المراقب للرسم والتحميل المسبق فقط — لا يغيّر رقم الصفحة الحالية إطلاقاً (يمنع قفز 35 إلى 40)
     r.pdfObserver = new IntersectionObserver((entries) => {
       entries.forEach((entry) => {
         if (entry.isIntersecting) {
@@ -4024,35 +4243,35 @@ async function renderPdfPageIntoSlot(pageNum, slot, maxWidthOverride = null) {
 
     await page.render({ canvasContext: ctx, viewport: vp }).promise;
 
-    // طبقة النص الشفافة فوق الصفحة لتمكين التحديد والتظليل والترجمة في ملفات PDF النصية
+    // استخدام عارض طبقة النص الرسمي لـ PDF.js لدمج الحروف العربية في كلمات وجمل متصلة
     const textLayer = document.createElement("div");
     textLayer.className = "pdf-text-layer";
     textLayer.style.width = canvas.style.width;
     textLayer.style.height = canvas.style.height;
-
-    const textContent = await page.getTextContent().catch(() => null);
-    if (textContent?.items?.length) {
-      const frag = document.createDocumentFragment();
-      textContent.items.forEach((item) => {
-        if (!item.str || !item.str.trim()) return;
-        const tx = window.pdfjsLib.Util.transform(cssVp.transform, item.transform);
-        const fontHeight = Math.hypot(tx[2], tx[3]) || 12;
-        const span = document.createElement("span");
-        span.textContent = item.str;
-        span.style.left = `${tx[4]}px`;
-        span.style.top = `${tx[5] - fontHeight}px`;
-        span.style.fontSize = `${fontHeight}px`;
-        if (item.width > 0) span.style.width = `${item.width * fitScale}px`;
-        frag.appendChild(span);
-      });
-      textLayer.appendChild(frag);
-    }
+    textLayer.style.setProperty("--scale-factor", String(cssVp.scale));
 
     slot.innerHTML = "";
     slot.style.width = canvas.style.width;
     slot.style.minHeight = canvas.style.height;
     slot.appendChild(canvas);
     slot.appendChild(textLayer);
+
+    try {
+      const textContent = await page.getTextContent({ includeMarkedContent: false });
+      if (textContent?.items?.length && typeof window.pdfjsLib?.renderTextLayer === "function") {
+        const task = window.pdfjsLib.renderTextLayer({
+          textContentSource: textContent,
+          container: textLayer,
+          viewport: cssVp,
+          textDivs: []
+        });
+        await task.promise;
+        const endDiv = document.createElement("div");
+        endDiv.className = "endOfContent";
+        textLayer.appendChild(endDiv);
+      }
+    } catch { /* fallback to canvas only for scanned PDFs */ }
+
     r.pdfRenderedPages.add(pageNum);
   } finally {
     r.pdfRenderingSet.delete(pageNum);
@@ -4137,7 +4356,7 @@ async function initEpubReader(book, buffer, jumpTarget) {
   rendition.hooks.content.register((contents) => {
     const docEl = contents.document;
     const head = docEl.head;
-    if (head && !docEl.getElementById("saad-reader-fonts")) {
+    if (head && !isEffectiveOffline() && !docEl.getElementById("saad-reader-fonts")) {
       const link = docEl.createElement("link");
       link.id = "saad-reader-fonts";
       link.rel = "stylesheet";
@@ -4298,7 +4517,6 @@ function updateReaderProgressUI() {
     ? `${pct}% · صفحة ${r.pdfPage} من ${r.pdfTotal}`
     : `${pct}%`;
 
-  // مؤقت الإنجاز التقديري (الوقت المتبقي لإتمام الكتاب)
   const timerEl = $("reader-timer-label");
   if (timerEl) {
     if (r.format === "pdf" && r.pdfTotal > 1) {
@@ -4319,7 +4537,7 @@ function hideSelectionBar() {
 async function saveHighlight(color = "amber", note = "", manualText = "") {
   const sel = state.reader.pendingSelection;
   const book = state.reader.book;
-  const text = (manualText || sel?.text || "").trim();
+  const text = (manualText || sel?.text || "").replace(/\s+/g, " ").trim();
   if (!text || !book) return;
 
   const id = `hl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -4523,7 +4741,7 @@ function openCompletionModal(book) {
 }
 
 /* ==========================================================================
-   17. استوديو الصوتيات الهادئة الحديث (AudioBuffer Loop — بلا تقطّع وبطارية أقل)
+   17. استوديو الصوتيات الهادئة (AudioBuffer Loop)
    ========================================================================== */
 
 const AudioStudio = (() => {
@@ -4703,7 +4921,7 @@ const AudioStudio = (() => {
 })();
 
 /* ==========================================================================
-   18. النوافذ، الملفات الشخصية مع PIN، الأجهزة، الأكواد، والمصادقة
+   18. النوافذ، الملفات الشخصية، الدخول الأصلي بـ Google، وزر الرجوع في أندرويد
    ========================================================================== */
 
 function openModal(id) {
@@ -4825,7 +5043,34 @@ async function handleRedeemCode(e) {
   }
 }
 
+// تسجيل دخول Google الأصلي في أندرويد (يختار من حسابات الهاتف مباشرة بلمسة واحدة)
 async function triggerGoogleLogin() {
+  if (isEffectiveOffline()) {
+    return showToast("لا يوجد اتصال بالإنترنت", "اتصل بالإنترنت لتسجيل الدخول ومزامنة مكتبتك.", "warning");
+  }
+
+  const nativeGoogle = getNativePlugins().SaadGoogleAuth;
+  if (isRunningInNativeApp() && nativeGoogle?.signIn) {
+    try {
+      const res = await nativeGoogle.signIn({
+        webClientId: String(state.appSettings?.googleWebClientId || "").trim()
+      });
+      if (res?.idToken) {
+        const credential = GoogleAuthProvider.credential(res.idToken);
+        await signInWithCredential(auth, credential);
+        showToast("أهلاً بك في ص ✓", "تم تسجيل الدخول بحساب Google في جهازك.", "success", 2400);
+        return;
+      }
+    } catch (err) {
+      const msg = String(err?.message || "");
+      if (/cancel/i.test(msg)) return;
+      if (!/NOT_CONFIGURED/i.test(msg)) {
+        showToast("تعذّر تسجيل الدخول السريع", msg || "حاول مجدداً.", "warning", 3500);
+        return;
+      }
+    }
+  }
+
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
   try {
@@ -4839,12 +5084,74 @@ async function triggerGoogleLogin() {
   }
 }
 
+function handleHardwareBackButton() {
+  if (!$("modal-backdrop")?.classList.contains("hidden")) {
+    closeAllModals();
+    return;
+  }
+  if (state.reader.open) {
+    if (!$("reader-selection-bar")?.classList.contains("hidden")) {
+      hideSelectionBar();
+      return;
+    }
+    closeBookReader();
+    return;
+  }
+  if (state.activeView === "podcasts" && !$("podcast-detail-panel")?.classList.contains("hidden")) {
+    $("podcast-detail-panel")?.classList.add("hidden");
+    $("podcasts-home-panel")?.classList.remove("hidden");
+    return;
+  }
+  if (state.navStack.length > 1) {
+    navigateBack();
+    return;
+  }
+  if (state.activeView !== "library") {
+    navigateToView("library", true);
+    return;
+  }
+  const now = Date.now();
+  if (now - state.lastBackTapMs < 2000) {
+    getNativePlugins().App?.exitApp?.();
+  } else {
+    state.lastBackTapMs = now;
+    showToast("اضغط زر الرجوع مرة أخرى للخروج", "", "info", 1800);
+  }
+}
+
+function setupNativeAndroidBridge() {
+  window.handleAndroidBackButton = handleHardwareBackButton;
+  if (!isRunningInNativeApp()) return;
+
+  const AppPlugin = getNativePlugins().App;
+  if (AppPlugin?.addListener) {
+    AppPlugin.addListener("backButton", () => handleHardwareBackButton());
+    AppPlugin.addListener("appUrlOpen", (event) => {
+      if (event?.url) handleIncomingDeepLink(event.url);
+    });
+  }
+
+  // توجيه الروابط الخارجية (واتساب، دور النشر، ترجمة جوجل) لمتصفح النظام
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest('a[target="_blank"]');
+    if (!a || !a.href || a.href.startsWith("mailto:") || a.href.startsWith("tel:")) return;
+    e.preventDefault();
+    openExternalUrl(a.href);
+  });
+}
+
 function handleIncomingDeepLink(urlStr = window.location.href) {
   try {
     const u = new URL(urlStr);
-    const type = (u.searchParams.get("openType") || u.searchParams.get("type") || "").toLowerCase();
-    const id = u.searchParams.get("openId") || u.searchParams.get("id") || "";
-    if (!type) return;
+    let type = (u.searchParams.get("openType") || u.searchParams.get("type") || "").toLowerCase();
+    let id = u.searchParams.get("openId") || u.searchParams.get("id") || "";
+
+    if (!type && u.pathname.startsWith("/go/")) {
+      const parts = u.pathname.split("/").filter(Boolean);
+      type = (parts[1] || "").toLowerCase();
+      id = decodeURIComponent(parts.slice(2).join("/"));
+    }
+    if (!type || type === "app") return;
 
     if (type === "partners-policy" || type === "policy") return openLegalModal("partners");
     if (type === "book" && id) return openBookPage(id);
@@ -4888,7 +5195,6 @@ function bindEvents() {
     openManageProfilesModal();
   });
 
-  // الشريط العلوي والتنقل السفلي
   $("btn-brand-home")?.addEventListener("click", () => navigateToView("library", true));
   $("topbar-pro-badge")?.addEventListener("click", () => navigateToView("profile", true));
   $("btn-open-smart-search")?.addEventListener("click", openSmartSearchModal);
@@ -4907,7 +5213,6 @@ function bindEvents() {
     btn.addEventListener("click", () => navigateToView(btn.dataset.dockView, true));
   });
 
-  // مكتبتي
   $("btn-lib-import")?.addEventListener("click", () => $("input-import-book")?.click());
   $("input-import-book")?.addEventListener("change", (e) => { handleImportLocalFiles(e.target.files); e.target.value = ""; });
   $("btn-manage-custom-shelves")?.addEventListener("click", () => openCustomShelvesModal(null));
@@ -4917,10 +5222,8 @@ function bindEvents() {
   $$("[data-lib-filter]").forEach((btn) => btn.addEventListener("click", () => { state.libFilter = btn.dataset.libFilter; renderLibraryView(); }));
   $$(".display-btn[data-display-mode]").forEach((btn) => btn.addEventListener("click", () => { state.prefs.displayMode = btn.dataset.displayMode; persistPrefs(); renderLibraryView(); }));
 
-  // استكشاف
   $$("[data-disc-filter]").forEach((btn) => btn.addEventListener("click", () => { state.discFilter = btn.dataset.discFilter; renderDiscoverView(); }));
 
-  // البودكاست + المشغل المصغر
   $("btn-podcast-search-go")?.addEventListener("click", () => searchPodcasts($("podcast-search-input")?.value));
   $("podcast-search-input")?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); searchPodcasts(e.target.value); } });
   $$("[data-pod-tab]").forEach((btn) => {
@@ -4952,7 +5255,6 @@ function bindEvents() {
   $("pmp-seek")?.addEventListener("input", (e) => PodcastPlayer.seekPct(e.target.value));
   $("btn-pmp-close")?.addEventListener("click", () => PodcastPlayer.close());
 
-  // أزرار المشاركة الذكية
   $("btn-share-app")?.addEventListener("click", () => {
     const appName = state.appSettings?.appName || "ص";
     shareSmartLink({ title: `تطبيق ${appName}`, text: `حمّل تطبيق «${appName}» للقراءة والبودكاست العربي والعالمي`, url: buildSmartLink("app") });
@@ -4972,14 +5274,12 @@ function bindEvents() {
     shareSmartLink({ title: state.activeAuthorName, text: `أعمال المؤلف ${state.activeAuthorName} على تطبيق ص`, url: buildSmartLink("author", state.activeAuthorName) });
   });
 
-  // المؤلف
   $("bp-author-btn")?.addEventListener("click", () => {
     const b = findBookById(state.activeBookId);
     if (b && !b.isLocal && b.authorName) openAuthorPage(b.authorName);
   });
   $("btn-author-request-update")?.addEventListener("click", () => openSupportModal("author_update", state.activeAuthorName));
 
-  // المناهج وأدوات الطالب
   $("curricula-search-input")?.addEventListener("input", renderCurriculaView);
   $("btn-change-curriculum")?.addEventListener("click", () => $("browse-curricula-section")?.scrollIntoView({ behavior: "smooth" }));
   $("btn-close-curr-preview")?.addEventListener("click", () => { state.previewCurriculumId = null; renderCurriculaView(); });
@@ -5016,7 +5316,6 @@ function bindEvents() {
     persistStudentTools();
   });
 
-  // صفحة الكتاب والمحلي والرفوف والتقييمات والتعليقات
   $("btn-book-edit-local")?.addEventListener("click", () => openEditLocalBookModal(state.activeBookId));
   $("btn-book-delete-local")?.addEventListener("click", () => {
     const b = findBookById(state.activeBookId);
@@ -5119,7 +5418,6 @@ function bindEvents() {
     }
   });
 
-  // ذاكرة القراءة
   $$("[data-quotes-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const t = btn.dataset.quotesTab;
@@ -5129,7 +5427,6 @@ function bindEvents() {
     });
   });
 
-  // بطاقة الاقتباس والمعجم
   $$("[data-qc-style]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.quoteCardStyle = btn.dataset.qcStyle;
@@ -5167,9 +5464,9 @@ function bindEvents() {
     if (txt) navigator.clipboard.writeText(txt).then(() => showToast("تم نسخ الترجمة", "", "success", 1800)).catch(() => {});
   });
 
-  // حسابي والدعم والإعدادات
   $("btn-profile-google-login")?.addEventListener("click", () => triggerGoogleLogin());
   $("btn-profile-logout")?.addEventListener("click", async () => {
+    await getNativePlugins().SaadGoogleAuth?.signOut?.().catch(() => {});
     await signOut(auth);
     showToast("تم تسجيل الخروج بنجاح", "", "info");
   });
@@ -5309,12 +5606,11 @@ function bindEvents() {
     }, "cleaning_services");
   });
 
-  // البحث الذكي
   $("smart-search-input")?.addEventListener("input", (e) => runSmartSearch(e.target.value));
   $("smart-search-input")?.addEventListener("keydown", (e) => { if (e.key === "Enter") recordSearchQuery(e.target.value); });
   $("btn-clear-smart-search")?.addEventListener("click", () => { $("smart-search-input").value = ""; runSmartSearch(""); $("smart-search-input").focus(); });
 
-  // أحداث القارئ التفاعلي
+  // أحداث القارئ والتظليل المتصل عبر selectionchange
   $("btn-reader-close")?.addEventListener("click", closeBookReader);
   $("btn-preview-lock-close")?.addEventListener("click", closeBookReader);
   $("btn-page-next")?.addEventListener("click", readerNextPage);
@@ -5350,7 +5646,6 @@ function bindEvents() {
     } catch (err) { showToast("تعذّر الحفظ", err.message, "error"); }
   });
 
-  // تتبع صفحة PDF الحالية بدقة عبر مركز الشاشة + تحديد النص في PDF للتظليل والترجمة
   const pdfViewer = $("pdf-viewer");
   pdfViewer?.addEventListener("scroll", () => {
     if (state.prefs.readerMode !== "scroll" || state.reader.pdfScrollRaf) return;
@@ -5360,17 +5655,23 @@ function bindEvents() {
     });
   }, { passive: true });
 
-  const checkPdfTextSelection = () => {
+  const syncPdfSelectionFromDom = () => {
     if (!state.reader.open || state.reader.format !== "pdf") return;
     const sel = window.getSelection?.();
-    const txt = sel?.toString()?.trim() || "";
+    const txt = (sel?.toString() || "").replace(/\s+/g, " ").trim();
     if (txt.length >= 2) {
       state.reader.pendingSelection = { text: txt, cfiRange: "", contents: null };
       $("reader-selection-bar")?.classList.remove("hidden");
+    } else if (!state.reader.pendingSelection?.cfiRange) {
+      $("reader-selection-bar")?.classList.add("hidden");
     }
   };
-  pdfViewer?.addEventListener("mouseup", () => setTimeout(checkPdfTextSelection, 60));
-  pdfViewer?.addEventListener("touchend", () => setTimeout(checkPdfTextSelection, 120), { passive: true });
+
+  document.addEventListener("selectionchange", () => {
+    if (!state.reader.open || state.reader.format !== "pdf") return;
+    if (state.reader.selectionDebounce) clearTimeout(state.reader.selectionDebounce);
+    state.reader.selectionDebounce = setTimeout(syncPdfSelectionFromDom, 180);
+  });
 
   let pdfTsX = 0, pdfTsY = 0;
   pdfViewer?.addEventListener("touchstart", (e) => {
@@ -5425,7 +5726,6 @@ function bindEvents() {
   $("btn-tool-audio")?.addEventListener("click", () => { clearHudTimer(); openModal("modal-audio-studio"); });
   $("btn-reader-audio-top")?.addEventListener("click", () => { clearHudTimer(); openModal("modal-audio-studio"); });
 
-  // شريط التحديد العائم
   $$("[data-hl-color]").forEach((btn) => btn.addEventListener("click", () => saveHighlight(btn.dataset.hlColor)));
   $("btn-sel-note")?.addEventListener("click", () => {
     if (!state.reader.pendingSelection) return;
@@ -5472,7 +5772,6 @@ function bindEvents() {
   });
   $("btn-sel-close")?.addEventListener("click", hideSelectionBar);
 
-  // تنسيق القراءة
   $$("[data-rmode]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.prefs.readerMode = btn.dataset.rmode;
@@ -5507,7 +5806,6 @@ function bindEvents() {
   }));
   $("form-reader-search")?.addEventListener("submit", (e) => { e.preventDefault(); runAntiSpoilerSearch($("reader-search-input").value); });
 
-  // استوديو الصوتيات
   $$("[data-audio-tab]").forEach((btn) => btn.addEventListener("click", () => {
     const t = btn.dataset.audioTab;
     $$("[data-audio-tab]").forEach((b) => b.classList.toggle("active", b === btn));
@@ -5526,7 +5824,6 @@ function bindEvents() {
   $("dp-seek-bar")?.addEventListener("input", (e) => AudioStudio.seek(e.target.value));
   $$("[data-sleep-min]").forEach((b) => b.addEventListener("click", () => AudioStudio.setSleepTimer(Number(b.dataset.sleepMin))));
 
-  // أزرار الإغلاق والتأكيد واختصارات لوحة المفاتيح
   $("btn-action-primary")?.addEventListener("click", async () => { const cb = state.actionConfirmCb; closeAllModals(); if (cb) await cb(); });
   $("btn-action-secondary")?.addEventListener("click", closeAllModals);
   $$(".modal-close").forEach((b) => b.addEventListener("click", closeAllModals));
@@ -5539,7 +5836,6 @@ function bindEvents() {
     else if (e.key === "ArrowRight") readerPrevPage();
   });
 
-  // تفويض النقرات الموحّد
   document.addEventListener("click", async (e) => {
     const el = e.target.closest(
       "[data-back-nav],[data-open-legal],[data-open-book-page],[data-resume-book],[data-open-provider],[data-open-author],[data-smart-q],[data-search-in-podcasts],[data-open-pod-idx],[data-play-pod-idx],[data-dl-pod-idx],[data-play-offline-pod],[data-del-offline-pod],[data-curr-term],[data-hl-to-fc],[data-flip-fc],[data-del-fc],[data-quote-card-hl],[data-pick-custom-shelf],[data-set-read-status],[data-assign-shelf-id],[data-del-shelf-id],[data-adopt-curr],[data-preview-curr],[data-pick-subprofile],[data-del-subprof],[data-remove-device],[data-qbook],[data-jump-hl],[data-del-hl],[data-jump-bm],[data-del-bm],[data-toc-idx],[data-toc-pdf-page],[data-like-comment],[data-toggle-reply-box],[data-send-reply],[data-del-comment],[data-like-reply]"
@@ -5826,11 +6122,12 @@ function bindEvents() {
 
 async function bootstrap() {
   bindEvents();
+  setupNativeAndroidBridge();
   loadScopedLocalState();
   applyAppBranding();
   applyOfflineModeUI();
 
-  if ("serviceWorker" in navigator) {
+  if ("serviceWorker" in navigator && !isRunningInNativeApp()) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 
@@ -5842,7 +6139,7 @@ async function bootstrap() {
     $("floating-dock").classList.remove("hidden");
   }
   $("app-loader")?.classList.add("fade-out");
-  setTimeout(() => $("app-loader")?.classList.add("hidden"), 300);
+  setTimeout(() => $("app-loader")?.classList.add("hidden"), 260);
 
   if (!checkAppOnlyGate() && checkTermsGate()) {
     if (checkBiometricLockGate()) checkMultiProfileGate();
@@ -5876,6 +6173,8 @@ async function bootstrap() {
     await loadVaultIndex();
     applyAppBranding();
     if (!checkAppOnlyGate()) {
+      $("app-shell").classList.remove("hidden");
+      $("floating-dock").classList.remove("hidden");
       renderAllViews();
       if (checkTermsGate() && checkBiometricLockGate()) checkMultiProfileGate();
     }
