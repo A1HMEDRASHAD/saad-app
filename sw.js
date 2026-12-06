@@ -1,14 +1,9 @@
-/**
- * Saad Service Worker v4.0
- * Network-First للملفات البرمجية لضمان عدم تعليق التحديثات، مع مسح الكاش القديم تلقائياً
- */
-const CACHE_NAME = "saad-app-v4.0.0";
-const CORE_ASSETS = [
+const CACHE_NAME = "saad-platform-v5.0.0";
+const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./style.css",
-  "./css/v4-ui.css",
-  "./js/v4-core.js",
+  "./app.js",
   "./fonts/local-fonts.css",
   "./manifest.json"
 ];
@@ -16,7 +11,7 @@ const CORE_ASSETS = [
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS).catch(() => {}))
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS).catch(() => {}))
   );
 });
 
@@ -31,22 +26,17 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
-
   const url = new URL(req.url);
-  // لا نُخزّن استدعاءات Firebase أو Cloudflare Bridge أو الكتب الثقيلة في كاش الـ SW
+
   if (
     url.hostname.includes("firestore.googleapis.com") ||
     url.hostname.includes("identitytoolkit") ||
     url.hostname.includes("workers.dev") ||
-    url.pathname.endsWith(".pdf") ||
-    url.pathname.endsWith(".epub") ||
-    url.pathname.endsWith(".mp3") ||
-    url.pathname.endsWith(".mp4")
+    /\.(pdf|epub|mp3|m4a|mp4|mkv)$/i.test(url.pathname)
   ) {
     return;
   }
 
-  // Network-First لملفات HTML و JS و CSS حتى تصل التحديثات فوراً
   const isCode =
     req.mode === "navigate" ||
     url.pathname.endsWith(".html") ||
@@ -68,17 +58,16 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Cache-First للخطوط والأيقونات
   event.respondWith(
-    caches.match(req).then((cached) => {
-      if (cached) return cached;
-      return fetch(req).then((res) => {
+    caches.match(req).then((cached) =>
+      cached ||
+      fetch(req).then((res) => {
         if (res && res.ok && url.origin === self.location.origin) {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
         }
         return res;
-      });
-    })
+      })
+    )
   );
 });
