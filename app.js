@@ -1,7 +1,8 @@
 /**
- * منصة «ص» الجامعة (saad-app) — المنسّق الرئيسي المعياري v5.0
- * يربط الوحدات المستقلة داخل مجلد js/، ويطبّق الهوية الزجاجية من السحابة،
- * ويدير التنقل، البحث الشامل، الإشعارات، الروابط العميقة، وتفويض الأحداث.
+ * منصة «ص» الجامعة (saad-app) — المنسّق الرئيسي المعياري v5.1
+ * - احتكام كامل للهوية ودرجة الزجاجية (glassAlpha) والشعار المفرغ من لوحة التحكم
+ * - محرك البحث الذكي الشامل (كتب، تغريدات، مؤلفون، دور نشر) مع سجل آخر البحوث
+ * - جلب الكتب والتغريدات بدون orderBy الصارم لمنع اختفاء إصدارات الـ API
  */
 
 import {
@@ -21,13 +22,13 @@ import {
   $,
   $$,
   escapeHtml,
-  normalizeNameKey,
+  smartFilterAndSort,
   toMs,
   formatRelativeTime,
-  getPartnerById,
   openModal,
   closeAllModals,
   openSealInfoModal,
+  bindQuoteCardModalEvents,
   showToast,
   copyText
 } from "./js/core.js";
@@ -41,27 +42,32 @@ import { createPodcastModule } from "./js/podcast.js";
 import { createCurriculumEduModule } from "./js/curriculum-edu.js";
 import { createAccountVerifyModule } from "./js/account-verify.js";
 
+const SEARCH_HIST_KEY = "saad_search_history_v5";
+
 /* ==========================================================================
    1. إدارة التنقل بين الشاشات ومكدّس الصفحات الفرعية
    ========================================================================== */
 
 function switchMainNav(tabName) {
-  state.activeNav = tabName;
+  let target = tabName;
+  if (state.prefs?.offlineOnlyMode && target === "explore") target = "library";
+
+  state.activeNav = target;
   state.navStack = [];
   state.currentDetail = null;
 
-  $$(".bnav-btn[data-nav]").forEach((b) => b.classList.toggle("active", b.dataset.nav === tabName));
-  $$(".view-section").forEach((s) => s.classList.toggle("active", s.id === `view-${tabName}`));
+  $$(".bnav-btn[data-nav]").forEach((b) => b.classList.toggle("active", b.dataset.nav === target));
+  $$(".view-section").forEach((s) => s.classList.toggle("active", s.id === `view-${target}`));
   window.scrollTo({ top: 0, behavior: "instant" });
 
-  if (tabName === "explore") {
+  if (target === "explore") {
     if (state.exploreSub === "tweets") tweetsMod.renderFeed();
     else exploreMod.renderExplore();
-  } else if (tabName === "library") {
+  } else if (target === "library") {
     exploreMod.renderLibrary();
-  } else if (tabName === "podcasts") {
+  } else if (target === "podcasts") {
     podcastMod.renderPodcastsTab();
-  } else if (tabName === "curriculum") {
+  } else if (target === "curriculum") {
     curriculumMod.render();
   }
 }
@@ -100,7 +106,6 @@ function goBackFromDetail() {
   if (state.navStack.length) {
     const prev = state.navStack.pop();
     state.currentDetail = null;
-    // إعادة فتح الصفحة السابقة بديناميكيتها الكاملة إن أمكن
     const m = prev.meta;
     if (m?.type === "book" && m.id) return exploreMod.openBookDetail(m.id);
     if (m?.type === "partner" && m.id) return exploreMod.openPartnerDetail(m.id);
@@ -117,8 +122,19 @@ function goBackFromDetail() {
   switchMainNav(state.activeNav || "explore");
 }
 
+async function shareSmartLink(url) {
+  if (!url) return;
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: state.appSettings?.appName || "منصة ص", url });
+      return;
+    } catch { /* fallback */ }
+  }
+  copyText(url, "تم نسخ رابط المشاركة");
+}
+
 /* ==========================================================================
-   2. تهيئة الوحدات الثمانية وربطها ببعضها
+   2. تهيئة الوحدات الثمانية وربطها
    ========================================================================== */
 
 let exploreMod;
@@ -144,9 +160,6 @@ podcastMod = createPodcastModule({
 
 tweetsMod = createTweetsSocialModule({
   openDetailView,
-  openBookDetail: (id) => exploreMod?.openBookDetail(id),
-  openPartnerDetail: (id) => exploreMod?.openPartnerDetail(id),
-  openAuthorDetail: (name) => exploreMod?.openAuthorDetail(name),
   reloadTweets: () => loadTweetsFromCloud()
 });
 
@@ -157,7 +170,8 @@ exploreMod = createExploreBooksModule({
   openTweetComposer: (q) => tweetsMod.openTweetComposer(q),
   openReportModal: (p) => tweetsMod.openReportModal(p),
   renderPartnerTweetsHtml: (pid) => tweetsMod.renderPartnerTweetsHtml(pid),
-  renderAuthorTweetsHtml: (name, aid) => tweetsMod.renderAuthorTweetsHtml(name, aid)
+  renderAuthorTweetsHtml: (name, aid) => tweetsMod.renderAuthorTweetsHtml(name, aid),
+  renderBookTweetsHtml: (bid) => tweetsMod.renderBookTweetsHtml(bid)
 });
 
 curriculumMod = createCurriculumEduModule({
@@ -179,11 +193,22 @@ accountMod = createAccountVerifyModule({
   openDetailView,
   openProfileGate: () => authMod.openProfileGate(),
   openProfileEditor: (pid) => authMod.openProfileEditor(pid),
+  selectProfile: (pid) => authMod.selectProfile(pid),
+  openPinPrompt: (opts) => authMod.openPinPrompt(opts),
+  hasMainPin: () => authMod.hasMainPin(),
+  removeRegisteredDevice: (devId) => authMod.removeRegisteredDevice(devId),
   triggerGoogleSignIn: () => authMod.triggerGoogleSignIn(),
   logoutUser: () => authMod.logoutUser(),
-  syncCurriculumNavVisibility: () => authMod.syncCurriculumNavVisibility(),
+  syncBottomNavVisibility: () => authMod.syncBottomNavVisibility(),
   reloadUserAfterCoupon: () => authMod.syncUserData(state.user),
-  openDevelopersPage: () => exploreMod.openDevelopersPage()
+  openDevelopersPage: () => exploreMod.openDevelopersPage(),
+  openTweetComposer: (q) => tweetsMod.openTweetComposer(q),
+  shareSmartLink,
+  onNavPrefsChanged: () => {
+    if (state.prefs?.offlineOnlyMode && state.activeNav === "explore") {
+      switchMainNav("library");
+    }
+  }
 });
 
 function renderCurrentActiveScreen() {
@@ -211,18 +236,24 @@ function renderCurrentActiveScreen() {
 }
 
 /* ==========================================================================
-   3. تطبيق الهوية الزجاجية والألوان والشعار من إعدادات المنصة
+   3. الاحتكام الكامل لهوية ودرجة شفافية لوحة التحكم (glassAlpha + الشعار المفرغ)
    ========================================================================== */
 
 function applyDynamicBranding(s = {}) {
   const appName = s.appName || "ص";
-  if ($("brand-title-text")) $("brand-title-text").textContent = appName;
   if (s.tagline) document.title = `${appName} | ${s.tagline}`;
 
   const logoSlot = $("brand-logo-slot");
+  const titleEl = $("brand-title-text");
   if (logoSlot && s.logoUrl) {
+    // عرض الشعار المرفوع بأبعاده الطبيعية وشفافيته كما هو دون قصّه داخل دائرة
     logoSlot.innerHTML = `<img src="${escapeHtml(s.logoUrl)}" alt="${escapeHtml(appName)}">`;
+    if (titleEl) titleEl.classList.add("hidden");
+  } else if (titleEl) {
+    titleEl.textContent = appName;
+    titleEl.classList.remove("hidden");
   }
+
   if (s.iconUrl && $("dynamic-favicon")) {
     $("dynamic-favicon").href = s.iconUrl;
   }
@@ -239,15 +270,22 @@ function applyDynamicBranding(s = {}) {
     if (t.orb1) root.setProperty("--orb-1", t.orb1);
     if (t.orb2) root.setProperty("--orb-2", t.orb2);
     if (t.orb3) root.setProperty("--orb-3", t.orb3);
+
+    // ربط درجة الزجاجية والشفافية مباشرة بحقل لوحة التحكم (40% - 90%)
+    if (t.glassAlpha !== undefined && t.glassAlpha !== null) {
+      const alpha = Math.min(0.92, Math.max(0.36, Number(t.glassAlpha) / 100));
+      root.setProperty("--glass-alpha", String(alpha.toFixed(2)));
+      root.setProperty("--glass-strong-alpha", String(Math.min(0.95, alpha + 0.18).toFixed(2)));
+      root.setProperty("--glass-inset-alpha", String(Math.max(0.28, alpha - 0.14).toFixed(2)));
+    }
     document.body.classList.toggle("no-ambient-anim", t.animatedBg === false);
   }
 
-  // إشعار التحديث الذاتي داخل تطبيق الأندرويد إذا توفر إصدار أحدث
   const remoteCode = Number(s.latestVersionCode) || 0;
   if (state.isNative && remoteCode > APP_VERSION_CODE && (s.appDownloadUrl || s.apkUrl)) {
     showToast(
       `يتوفر تحديث جديد (${s.latestVersionName || remoteCode})`,
-      s.releaseNotes || "افتح صفحة الحساب أو الإشعارات لتحميل أحدث إصدار.",
+      s.releaseNotes || "افتح صفحة الحساب لتحميل أحدث إصدار.",
       "info",
       6000
     );
@@ -255,13 +293,16 @@ function applyDynamicBranding(s = {}) {
 }
 
 /* ==========================================================================
-   4. تحميل بيانات الكتالوج العام والتغريدات والإشعارات بالتوازي
+   4. تحميل بيانات الكتالوج والتغريدات (بدون orderBy الصارم لمنع إخفاء كتب API)
    ========================================================================== */
 
 async function loadTweetsFromCloud() {
   try {
-    const snap = await getDocs(query(collection(db, "tweets"), orderBy("createdAt", "desc"), limit(80)));
-    state.tweets = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const snap = await getDocs(collection(db, "tweets"));
+    state.tweets = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt))
+      .slice(0, 120);
   } catch {
     state.tweets = [];
   }
@@ -283,7 +324,10 @@ async function loadPublicCatalog() {
     ? partnersSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((p) => p.trashed !== true)
     : [];
   state.books = booksSnap
-    ? booksSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((b) => b.trashed !== true)
+    ? booksSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((b) => b.trashed !== true)
+        .sort((a, b) => toMs(b.createdAt || b.updatedAt) - toMs(a.createdAt || a.updatedAt))
     : [];
   state.authors = authorsSnap
     ? authorsSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
@@ -293,11 +337,11 @@ async function loadPublicCatalog() {
     : [];
 
   applyDynamicBranding(state.appSettings);
-  authMod.syncCurriculumNavVisibility();
-  renderCurrentActiveScreen();
+  authMod.syncBottomNavVisibility();
+  if (state.prefs?.offlineOnlyMode) switchMainNav("library");
+  else renderCurrentActiveScreen();
   podcastMod.restoreActiveBubbleIfAny();
 
-  // إضاءة نقطة الجرس إن وُجد إشعار أحدث من آخر زيارة
   const lastSeenNotif = Number(localStorage.getItem("saad_last_seen_notif_ms") || 0);
   const newestNotifMs = toMs(state.notifications[0]?.createdAt);
   if (newestNotifMs > lastSeenNotif) $("notif-dot")?.classList.remove("hidden");
@@ -306,35 +350,70 @@ async function loadPublicCatalog() {
 }
 
 /* ==========================================================================
-   5. البحث الشامل، نافذة الإشعارات، والروابط العميقة (Deep Links)
+   5. البحث الذكي الشامل مع سجل آخر البحوث + الإشعارات والروابط العميقة
    ========================================================================== */
+
+function getSearchHistory() {
+  try { return JSON.parse(localStorage.getItem(SEARCH_HIST_KEY) || "[]"); } catch { return []; }
+}
+
+function pushSearchHistory(term) {
+  const clean = String(term || "").trim();
+  if (clean.length < 2) return;
+  const next = [clean, ...getSearchHistory().filter((x) => x !== clean)].slice(0, 6);
+  localStorage.setItem(SEARCH_HIST_KEY, JSON.stringify(next));
+}
+
+function renderSearchHistoryChips() {
+  const bar = $("global-search-history");
+  if (!bar) return;
+  const hist = getSearchHistory();
+  if (!hist.length) {
+    bar.classList.add("hidden");
+    return;
+  }
+  bar.innerHTML = hist.map((h) => `<button type="button" class="pill-chip" data-fill-search="${escapeHtml(h)}">${escapeHtml(h)}</button>`).join("");
+  bar.classList.remove("hidden");
+}
 
 function runGlobalSearch(rawQuery) {
   const box = $("global-search-results");
   if (!box) return;
-  const q = normalizeNameKey(rawQuery);
-  if (!q || q.length < 2) {
-    box.innerHTML = `<p class="field-hint" style="text-align:center;padding:12px;">اكتب حرفين على الأقل للبحث في الكتب والمؤلفين ودور النشر والتغريدات.</p>`;
+  const clean = String(rawQuery || "").trim();
+  if (clean.length < 2) {
+    renderSearchHistoryChips();
+    box.innerHTML = `<p class="field-hint" style="text-align:center;padding:12px;">اكتب حرفين على الأقل للبحث الذكي في الكتب والمؤلفين ودور النشر والتغريدات.</p>`;
     return;
   }
 
-  const books = state.books
-    .filter((b) => b.published !== false && !b.isCurriculum && normalizeNameKey(`${b.title} ${b.authorName} ${b.category}`).includes(q))
-    .slice(0, 6);
-  const partners = state.partners
-    .filter((p) => p.type !== "curriculum" && p.status !== "suspended" && normalizeNameKey(`${p.name} ${p.bio}`).includes(q))
-    .slice(0, 4);
-  const authors = state.authors
-    .filter((a) => normalizeNameKey(`${a.name} ${a.bio}`).includes(q))
-    .slice(0, 4);
-  const tweets = state.tweets
-    .filter((t) => !t.hidden && !t.hiddenByAutoMod && normalizeNameKey(`${t.text} ${t.authorName}`).includes(q))
-    .slice(0, 4);
+  const books = smartFilterAndSort(
+    state.books.filter((b) => b.published !== false && !b.isCurriculum),
+    clean,
+    (b) => `${b.title} ${b.authorName || ""} ${b.category || ""} ${b.summary || ""}`
+  ).slice(0, 7);
+
+  const partners = smartFilterAndSort(
+    state.partners.filter((p) => p.type !== "curriculum" && p.status !== "suspended"),
+    clean,
+    (p) => `${p.name} ${p.bio || ""}`
+  ).slice(0, 4);
+
+  const authors = smartFilterAndSort(
+    state.authors,
+    clean,
+    (a) => `${a.name} ${a.bio || ""}`
+  ).slice(0, 4);
+
+  const tweets = smartFilterAndSort(
+    state.tweets.filter((t) => !t.hidden && !t.hiddenByAutoMod),
+    clean,
+    (t) => `${t.text || ""} ${t.authorName || ""}`
+  ).slice(0, 4);
 
   const items = [];
   books.forEach((b) => items.push(`
     <button type="button" class="episode-row glass-inset" style="width:100%;text-align:right;" data-search-pick="book" data-pick-id="${escapeHtml(b.id)}">
-      <span class="ms-icon" style="color:var(--brand);">menu_book</span>
+      ${b.coverUrl ? `<img src="${escapeHtml(b.coverUrl)}" style="width:36px;height:52px;border-radius:6px;object-fit:cover;flex-shrink:0;" alt="">` : `<span class="ms-icon" style="color:var(--brand);">menu_book</span>`}
       <div style="flex:1;min-width:0;">
         <strong class="safe-text" style="display:block;font-size:0.86rem;">${escapeHtml(b.title)}</strong>
         <span class="field-hint">${escapeHtml(b.authorName || "")}</span>
@@ -372,7 +451,9 @@ function runGlobalSearch(rawQuery) {
       <span class="pill-tag pill-neutral">تغريدة</span>
     </button>`));
 
-  box.innerHTML = items.length ? items.join("") : `<div class="empty-state">لا توجد نتائج مطابقة لبحثك.</div>`;
+  box.innerHTML = items.length
+    ? items.join("")
+    : `<div class="empty-state">لا توجد نتائج مطابقة لـ «${escapeHtml(clean)}».</div>`;
 }
 
 function openNotificationsModal() {
@@ -417,37 +498,21 @@ function handleDeepLinksFromUrl() {
   const params = new URLSearchParams(window.location.search);
   const openType = params.get("openType") || params.get("type") || "";
   const openId = params.get("openId") || params.get("id") || "";
-  if (openType) {
-    openTargetByType(openType, openId);
-    return;
-  }
+  if (openType) return openTargetByType(openType, openId);
   if (/\/developers\/?$/i.test(window.location.pathname) || window.location.hash === "#developers") {
     exploreMod.openDevelopersPage();
   }
 }
 
-async function shareSmartLink(url) {
-  if (!url) return;
-  if (navigator.share) {
-    try {
-      await navigator.share({ title: state.appSettings?.appName || "منصة ص", url });
-      return;
-    } catch { /* fallback to clipboard */ }
-  }
-  copyText(url, "تم نسخ رابط المشاركة");
-}
-
 /* ==========================================================================
-   6. ربط جميع الأحداث والمفوّض العام وتشغيل المنصة
+   6. ربط الأحداث العامة والمفوّض الموحّد
    ========================================================================== */
 
 function bindGlobalEvents() {
-  // استعادة الوضع الليلي
   if (localStorage.getItem("saad_dark_v5") === "1") {
     document.body.classList.add("app-dark");
   }
 
-  // الترويسة والشريط السفلي
   $("btn-brand-home")?.addEventListener("click", () => switchMainNav("explore"));
   $("btn-open-account")?.addEventListener("click", () => accountMod.openAccountSettingsPage());
   $("btn-detail-back")?.addEventListener("click", goBackFromDetail);
@@ -460,15 +525,22 @@ function bindGlobalEvents() {
     btn.addEventListener("click", () => switchExploreSub(btn.dataset.exploreSub));
   });
 
-  // البحث والإشعارات والنوافذ
   $("btn-open-search")?.addEventListener("click", () => {
     openModal("modal-search");
+    renderSearchHistoryChips();
     setTimeout(() => $("global-search-input")?.focus(), 80);
   });
   $("global-search-input")?.addEventListener("input", (e) => runGlobalSearch(e.target.value));
+  $("global-search-history")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-fill-search]");
+    if (!chip) return;
+    $("global-search-input").value = chip.dataset.fillSearch;
+    runGlobalSearch(chip.dataset.fillSearch);
+  });
   $("global-search-results")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-search-pick]");
     if (!btn) return;
+    pushSearchHistory($("global-search-input")?.value || "");
     closeAllModals();
     openTargetByType(btn.dataset.searchPick, btn.dataset.pickId);
   });
@@ -485,7 +557,7 @@ function bindGlobalEvents() {
   $("modal-backdrop")?.addEventListener("click", (e) => { if (e.target === $("modal-backdrop")) closeAllModals(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAllModals(); });
 
-  // ربط أحداث الوحدات الثمانية
+  bindQuoteCardModalEvents();
   authMod.bind();
   exploreMod.bind();
   tweetsMod.bind();
@@ -494,10 +566,9 @@ function bindGlobalEvents() {
   curriculumMod.bind();
   accountMod.bind();
 
-  // تفويض النقرات الموحّد لكل العناصر الديناميكية
   document.addEventListener("click", async (e) => {
     const el = e.target.closest(
-      "[data-seal-type],[data-share-link],[data-open-book],[data-open-partner],[data-open-author],[data-open-developers],[data-resume-journey-ep],[data-read-now],[data-download-book],[data-del-local-book],[data-rate-book],[data-toggle-follow-partner],[data-toggle-follow-author],[data-subscribe-partner],[data-copy-quote],[data-tweet-quote],[data-del-quote],[data-repost-comment-text],[data-report-target],[data-like-tweet],[data-open-tweet],[data-quote-tweet],[data-repost-reply-text],[data-save-tweet-quote],[data-del-my-tweet],[data-open-pod-feed],[data-open-episode-id],[data-play-episode-id],[data-open-new-ep],[data-play-new-ep],[data-open-offline-ep],[data-play-offline-ep],[data-del-offline-ep]"
+      "[data-seal-type],[data-share-link],[data-open-book],[data-open-partner],[data-open-author],[data-open-developers],[data-resume-journey-ep],[data-read-now],[data-download-book],[data-del-local-book],[data-rate-book],[data-toggle-follow-partner],[data-toggle-follow-author],[data-subscribe-partner],[data-copy-quote],[data-card-quote-id],[data-tweet-quote],[data-del-quote],[data-repost-comment-text],[data-report-target],[data-like-tweet],[data-open-tweet],[data-quote-tweet],[data-repost-reply-text],[data-card-tweet-id],[data-save-tweet-quote],[data-del-my-tweet],[data-open-pod-feed],[data-open-episode-id],[data-play-episode-id],[data-open-recent-ep],[data-play-recent-ep],[data-open-new-ep],[data-play-new-ep],[data-open-offline-ep],[data-play-offline-ep],[data-del-offline-ep]"
     );
     if (!el) return;
 
@@ -517,14 +588,12 @@ function bindGlobalEvents() {
     if (await podcastMod.handleDelegatedClick(el)) return;
   });
 
-  // استقبال فتح الإشعارات العميقة من تطبيق أندرويد الأصلي
   window.addEventListener("saad-open-target", (e) => {
     const d = e.detail || {};
     if (d.openType) openTargetByType(d.openType, d.openId || "");
   });
 }
 
-// تسجيل Service Worker لتحديث الذاكرة المؤقتة ومسح مخلفات الإصدارات السابقة
 if ("serviceWorker" in navigator && window.location.protocol.startsWith("http")) {
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
