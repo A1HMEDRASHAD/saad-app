@@ -1,11 +1,12 @@
 /**
- * منصة «ص» الجامعة — القارئ الاحترافي المتكامل (js/reader-engine.js) v5.1
- * - دعم PDF (مع خرائط الحروف العربية cMapUrl والخطوط القياسية لإزالة تداخل الحروف) و EPUB
+ * منصة «ص» الجامعة — القارئ الاحترافي المتكامل (js/reader-engine.js) v5.2
+ * - دعم PDF (مع خرائط الحروف العربية cMapUrl والخطوط القياسية + تتبع حي للصفحات أثناء التمرير) و EPUB
+ * - منع تداخل العمليات عبر رمز جلسة وإلغاء المهام السابقة (AbortController + renderTask.cancel)
  * - حلقة التقدم الدائرية (%) + التكبير الدقيق (- 100% +) + الإخفاء التلقائي للأشرطة
  * - عدسة التركيز الذكية (Focus Lens) القابلة للتحريك وتغيير الارتفاع
- * - زر إخفاء/إظهار التظليلات + التقاط الاقتباس للكتب المصوّرة + البحث الذكي داخل الصفحات
- * - المعجم الفوري للكلمات + مولّد بطاقة الاقتباس PNG + تصدير تظليلات الكتاب
- * - أجواء القراءة المحيطية المولّدة محلياً بدون إنترنت (Web Audio API) + تتبع سلسلة القراءة اليومية
+ * - زر إخفاء/إظهار التظليلات + التقاط الاقتباس للكتب المصوّرة + البحث الذكي القابل للإلغاء داخل الصفحات
+ * - المعجم الفوري للكلمات + مولّد بطاقة الاقتباس PNG + تصدير وحذف تظليلات الكتاب
+ * - أجواء القراءة المحيطية المولّدة محلياً بدون إنترنت بتدرّج صوتي ناعم (Web Audio API)
  */
 
 import {
@@ -14,6 +15,7 @@ import {
   doc,
   setDoc,
   addDoc,
+  deleteDoc,
   serverTimestamp,
   state,
   $,
@@ -39,18 +41,41 @@ const JSZIP_URL = "https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min
 const EPUBJS_URL = "https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js";
 
 const RING_CIRCUMFERENCE = 97.4;
+const ALLOWED_HL_COLORS = new Set(["yellow", "green", "blue", "rose", "bookmark"]);
+const ALLOWED_THEMES = new Set(["ivory", "sepia", "dark", "royal"]);
 
-const loadedScripts = new Set();
+const loadedScripts = new Map();
 function loadExternalScript(src) {
-  if (loadedScripts.has(src)) return Promise.resolve();
-  return new Promise((resolve, reject) => {
+  if (loadedScripts.has(src)) return loadedScripts.get(src);
+  const promise = new Promise((resolve, reject) => {
     const s = document.createElement("script");
     s.src = src;
     s.async = true;
-    s.onload = () => { loadedScripts.add(src); resolve(); };
-    s.onerror = () => reject(new Error(`تعذّر تحميل المكتبة: ${src}`));
+    s.crossOrigin = "anonymous";
+    s.onload = () => resolve();
+    s.onerror = () => {
+      loadedScripts.delete(src);
+      reject(new Error(`تعذّر تحميل المكتبة: ${src}`));
+    };
     document.head.appendChild(s);
   });
+  loadedScripts.set(src, promise);
+  return promise;
+}
+
+function safeJsonParse(raw, fallback) {
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function sanitizeHlColor(color) {
+  const c = String(color || "yellow").trim();
+  return ALLOWED_HL_COLORS.has(c) ? c : "yellow";
 }
 
 /* ==========================================================================
@@ -104,20 +129,31 @@ class OfflineAmbientEngine {
   }
 
   stop() {
-    this.nodes.forEach((n) => {
-      try { n.stop?.(); } catch { /* ignore */ }
-      try { n.disconnect?.(); } catch { /* ignore */ }
-    });
+    const ctxRef = this.ctx;
+    const gainRef = this.gain;
+    const nodesRef = this.nodes;
+    this.ctx = null;
+    this.gain = null;
     this.nodes = [];
-    if (this.gain) {
-      try { this.gain.disconnect(); } catch { /* ignore */ }
-      this.gain = null;
-    }
-    if (this.ctx) {
-      try { this.ctx.close(); } catch { /* ignore */ }
-      this.ctx = null;
-    }
     this.mode = "off";
+
+    if (ctxRef && gainRef) {
+      try {
+        const now = ctxRef.currentTime;
+        gainRef.gain.cancelScheduledValues(now);
+        gainRef.gain.setValueAtTime(gainRef.gain.value, now);
+        gainRef.gain.linearRampToValueAtTime(0.0001, now + 0.18);
+      } catch { /* ignore */ }
+    }
+
+    setTimeout(() => {
+      nodesRef.forEach((n) => {
+        try { n.stop?.(); } catch { /* ignore */ }
+        try { n.disconnect?.(); } catch { /* ignore */ }
+      });
+      try { gainRef?.disconnect(); } catch { /* ignore */ }
+      try { ctxRef?.close(); } catch { /* ignore */ }
+    }, 200);
   }
 
   start(mode = "off") {
@@ -127,14 +163,19 @@ class OfflineAmbientEngine {
     if (!AudioCtx) return;
 
     this.mode = mode;
-    this.ctx = new AudioCtx();
-    const master = this.ctx.createGain();
-    master.gain.value = mode === "night" ? 0.045 : 0.065;
-    master.connect(this.ctx.destination);
+    const ctx = new AudioCtx();
+    this.ctx = ctx;
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+
+    const targetGain = mode === "night" ? 0.045 : 0.065;
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(0.0001, ctx.currentTime);
+    master.gain.linearRampToValueAtTime(targetGain, ctx.currentTime + 0.45);
+    master.connect(ctx.destination);
     this.gain = master;
 
-    const bufferSize = this.ctx.sampleRate * 3;
-    const noiseBuf = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+    const bufferSize = ctx.sampleRate * 3;
+    const noiseBuf = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const out = noiseBuf.getChannelData(0);
 
     if (mode === "brown" || mode === "night") {
@@ -146,7 +187,6 @@ class OfflineAmbientEngine {
         out[i] *= 3.2;
       }
     } else {
-      // مطر خفيف (Pink-like noise)
       let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
       for (let i = 0; i < bufferSize; i++) {
         const white = Math.random() * 2 - 1;
@@ -161,11 +201,11 @@ class OfflineAmbientEngine {
       }
     }
 
-    const src = this.ctx.createBufferSource();
+    const src = ctx.createBufferSource();
     src.buffer = noiseBuf;
     src.loop = true;
 
-    const filter = this.ctx.createBiquadFilter();
+    const filter = ctx.createBiquadFilter();
     filter.type = mode === "rain" ? "bandpass" : "lowpass";
     filter.frequency.value = mode === "rain" ? 1150 : (mode === "night" ? 320 : 480);
     filter.Q.value = mode === "rain" ? 0.65 : 0.9;
@@ -176,8 +216,8 @@ class OfflineAmbientEngine {
     this.nodes.push(src, filter);
 
     if (mode === "night") {
-      const osc = this.ctx.createOscillator();
-      const oscGain = this.ctx.createGain();
+      const osc = ctx.createOscillator();
+      const oscGain = ctx.createGain();
       osc.type = "sine";
       osc.frequency.value = 174;
       oscGain.gain.value = 0.012;
@@ -198,11 +238,20 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
   let pdfDoc = null;
   let epubBook = null;
   let epubRendition = null;
+  let epubLocationsReady = false;
   let pdfPageTextCache = new Map();
+
+  let openSessionToken = 0;
+  let renderToken = 0;
+  let searchToken = 0;
+  let activeFetchController = null;
+  let activePdfRenderTasks = new Set();
+  let pageObserver = null;
 
   let currentPage = 1;
   let totalPages = 1;
   let maxAllowedPage = 1;
+  let highestRenderedPage = 0;
   let currentCfi = "";
   let sessionStartPage = 1;
   let sessionStartTime = 0;
@@ -219,9 +268,10 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
 
   let pendingSelection = null;
   let progressSyncTimer = null;
+  let resizeTimer = null;
 
   /* ==========================================================================
-     1. ذاكرة القارئ الذكية لكل كتاب + تخزين التظليلات
+     1. ذاكرة القارئ الذكية لكل كتاب + تخزين وحذف التظليلات
      ========================================================================== */
 
   function getBookPrefsKey(bookId) {
@@ -235,15 +285,14 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
   }
 
   function loadBookReaderPrefs(bookId, fmt) {
-    try {
-      const saved = JSON.parse(localStorage.getItem(getBookPrefsKey(bookId)) || "null");
-      if (saved) {
-        readerMode = saved.mode || (fmt === "epub" ? "page" : "scroll");
-        readerTheme = saved.theme || getAutoDayNightTheme();
-        readerZoom = Number(saved.zoom || saved.fontSize) || 100;
-        return;
-      }
-    } catch { /* ignore */ }
+    const saved = safeJsonParse(localStorage.getItem(getBookPrefsKey(bookId)), null);
+    if (saved) {
+      readerMode = saved.mode === "page" || saved.mode === "scroll" ? saved.mode : (fmt === "epub" ? "page" : "scroll");
+      const savedTheme = ALLOWED_THEMES.has(saved.theme) ? saved.theme : getAutoDayNightTheme();
+      readerTheme = (savedTheme === "royal" && !state.isPro && !state.isAdmin) ? "ivory" : savedTheme;
+      readerZoom = Math.min(200, Math.max(70, Number(saved.zoom || saved.fontSize) || 100));
+      return;
+    }
     readerMode = fmt === "epub" ? "page" : "scroll";
     readerTheme = getAutoDayNightTheme();
     readerZoom = 100;
@@ -263,34 +312,38 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
   }
 
   function getBookHighlights(bookId) {
-    const cloud = state.highlights.filter((h) => h.bookId === bookId);
-    let local = [];
-    try { local = JSON.parse(localStorage.getItem(getLocalHighlightsKey(bookId)) || "[]"); } catch { local = []; }
+    const cloud = (state.highlights || []).filter((h) => h.bookId === bookId);
+    const local = safeJsonParse(localStorage.getItem(getLocalHighlightsKey(bookId)), []);
     const map = new Map();
-    [...local, ...cloud].forEach((h) => {
-      const key = h.id || `${h.page}_${h.text?.slice(0, 30)}`;
+    [...(Array.isArray(local) ? local : []), ...cloud].forEach((h) => {
+      if (!h) return;
+      const key = h.id || `${h.page}_${String(h.text || "").slice(0, 30)}`;
       map.set(key, h);
     });
     return Array.from(map.values()).sort((a, b) => (Number(a.page) || 0) - (Number(b.page) || 0));
   }
 
   async function saveHighlightRecord(record) {
-    const localKey = getLocalHighlightsKey(record.bookId);
-    let local = [];
-    try { local = JSON.parse(localStorage.getItem(localKey) || "[]"); } catch { local = []; }
-    const tempId = `hl_${Date.now().toString(36)}`;
-    const entry = { id: tempId, ...record, createdAt: Date.now() };
-    local.unshift(entry);
-    localStorage.setItem(localKey, JSON.stringify(local.slice(0, 250)));
+    const cleanRec = { ...record, color: sanitizeHlColor(record.color) };
+    const localKey = getLocalHighlightsKey(cleanRec.bookId);
+    const local = safeJsonParse(localStorage.getItem(localKey), []);
+    const list = Array.isArray(local) ? local : [];
+    const tempId = `hl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const entry = { id: tempId, ...cleanRec, createdAt: Date.now() };
+    list.unshift(entry);
+    localStorage.setItem(localKey, JSON.stringify(list.slice(0, 250)));
 
     if (state.user) {
       try {
         const ref = await addDoc(collection(db, "users", state.user.uid, "highlights"), {
-          ...record,
+          ...cleanRec,
           profileId: state.activeProfileId,
           createdAt: serverTimestamp()
         });
         entry.id = ref.id;
+        // تحديث المعرف في النسخة المحلية لمنع التكرار
+        const updatedLocal = list.map((x) => (x.id === tempId ? { ...x, id: ref.id } : x));
+        localStorage.setItem(localKey, JSON.stringify(updatedLocal.slice(0, 250)));
         state.highlights.unshift(entry);
       } catch {
         state.highlights.unshift(entry);
@@ -301,11 +354,37 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     return entry;
   }
 
+  async function deleteHighlightRecord(hlId) {
+    if (!activeBook || !hlId) return;
+    const target = getBookHighlights(activeBook.id).find((h) => h.id === hlId);
+    const localKey = getLocalHighlightsKey(activeBook.id);
+    const local = safeJsonParse(localStorage.getItem(localKey), []);
+    if (Array.isArray(local)) {
+      localStorage.setItem(localKey, JSON.stringify(local.filter((h) => h.id !== hlId)));
+    }
+    state.highlights = (state.highlights || []).filter((h) => h.id !== hlId);
+
+    if (state.user && !hlId.startsWith("hl_")) {
+      await deleteDoc(doc(db, "users", state.user.uid, "highlights", hlId)).catch(() => {});
+    }
+
+    if (activeFormat === "pdf" && target?.page) {
+      const wrap = document.querySelector(`.pdf-page-wrap[data-page="${target.page}"]`);
+      if (wrap) paintPdfPageHighlights(wrap, target.page);
+    } else if (activeFormat === "epub" && target?.cfiRange && epubRendition) {
+      try { epubRendition.annotations.remove(target.cfiRange, "highlight"); } catch { /* ignore */ }
+    }
+
+    renderTocDrawer();
+    updateBookmarkButtonUi();
+    showToast("تم حذف التظليل / الإشارة", "", "info", 1800);
+  }
+
   /* ==========================================================================
-     2. جلب ملف الكتاب وفتح القارئ
+     2. جلب ملف الكتاب بأمان وإلغاء الطلبات السابقة
      ========================================================================== */
 
-  async function resolveBookArrayBuffer(book, opts) {
+  async function resolveBookArrayBuffer(book, opts, signal) {
     if (opts.isLocal || book.isLocal) {
       if (book.blob) return await book.blob.arrayBuffer();
       const rec = await SaadDB.get("local_books", book.id);
@@ -323,7 +402,7 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     }
     const prevQuery = opts.previewPercent > 0 ? "&preview=1" : "";
     const url = `${getBridgeUrl()}/read?bookId=${encodeURIComponent(book.id)}${prevQuery}`;
-    const res = await fetch(url, { headers });
+    const res = await fetch(url, { headers, signal });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
       throw new Error(errData.error || `تعذّر جلب ملف الكتاب (رمز ${res.status}).`);
@@ -337,7 +416,11 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     }
     const fmtHeader = res.headers.get("X-Book-Format");
     if (fmtHeader === "epub" || fmtHeader === "pdf") activeFormat = fmtHeader;
-    return await res.arrayBuffer();
+    const buf = await res.arrayBuffer();
+    if (!buf || buf.byteLength < 64) {
+      throw new Error("الملف المستلم فارغ أو تالف.");
+    }
+    return buf;
   }
 
   function closeAllReaderSheets() {
@@ -350,30 +433,54 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     ].forEach((id) => $(id)?.classList.add("hidden"));
   }
 
+  function anyReaderSheetOpen() {
+    return [
+      "reader-settings-sheet",
+      "reader-toc-sheet",
+      "reader-search-sheet",
+      "reader-scan-quote-sheet",
+      "reader-dict-sheet"
+    ].some((id) => !$(id)?.classList.contains("hidden"));
+  }
+
   function resetAutoHideTimer() {
     clearTimeout(autoHideTimer);
     const sec = Number(state.prefs?.readerAutoHideSec) || 0;
     if (!activeBook || sec <= 0) return;
     autoHideTimer = setTimeout(() => {
-      const anySheetOpen = [
-        "reader-settings-sheet",
-        "reader-toc-sheet",
-        "reader-search-sheet",
-        "reader-scan-quote-sheet",
-        "reader-dict-sheet"
-      ].some((id) => !$(id)?.classList.contains("hidden"));
-      if (!anySheetOpen && !window.getSelection()?.toString()?.trim()) {
+      if (!activeBook) return;
+      if (!anyReaderSheetOpen() && !window.getSelection()?.toString()?.trim()) {
         $("reader-overlay")?.classList.add("immersive");
       }
     }, sec * 1000);
+  }
+
+  function cancelActivePdfRenderTasks() {
+    activePdfRenderTasks.forEach((task) => {
+      try { task.cancel(); } catch { /* ignore */ }
+    });
+    activePdfRenderTasks.clear();
+  }
+
+  function disconnectPageObserver() {
+    if (pageObserver) {
+      try { pageObserver.disconnect(); } catch { /* ignore */ }
+      pageObserver = null;
+    }
   }
 
   async function openReader(book, opts = { isLocal: false, previewPercent: 0 }) {
     if (!book) return;
     cleanupReaderState();
 
+    const mySession = ++openSessionToken;
+    activeFetchController = new AbortController();
+
     activeBook = book;
-    activeOpts = { isLocal: Boolean(opts.isLocal || book.isLocal), previewPercent: Number(opts.previewPercent) || 0 };
+    activeOpts = {
+      isLocal: Boolean(opts.isLocal || book.isLocal),
+      previewPercent: Math.min(100, Math.max(0, Number(opts.previewPercent) || 0))
+    };
     activeFormat = String(book.format || "pdf").toLowerCase() === "epub" ? "epub" : "pdf";
     loadBookReaderPrefs(book.id, activeFormat);
 
@@ -381,6 +488,7 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     pdfPageTextCache.clear();
     highlightsHidden = false;
     focusLensActive = false;
+    epubLocationsReady = false;
 
     const overlay = $("reader-overlay");
     overlay.classList.remove("hidden", "immersive", "hide-highlights");
@@ -395,6 +503,7 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     applyReaderModeButtons();
     updateFocusLensUi();
     updateHighlightsToggleUi();
+    updateBookmarkButtonUi();
 
     if ($("reader-ambient-select")) $("reader-ambient-select").value = "off";
     if ($("reader-autohide-select")) $("reader-autohide-select").value = String(state.prefs?.readerAutoHideSec ?? 8);
@@ -412,39 +521,80 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     $("pdf-viewport").classList.remove("hidden");
     $("epub-viewport").classList.add("hidden");
 
-    // عدّاد دقائق القراءة الفعلية لهدف اليوم وسلسلة الأيام
     readingMinuteTicker = setInterval(() => {
       if (!document.hidden && activeBook) recordReadingActivity(1);
     }, 60000);
 
     try {
-      const buffer = await resolveBookArrayBuffer(book, activeOpts);
-      const savedProg = state.readingProgress?.[book.id] || JSON.parse(localStorage.getItem(`saad_prog_${book.id}`) || "null");
+      const buffer = await resolveBookArrayBuffer(book, activeOpts, activeFetchController.signal);
+      if (mySession !== openSessionToken || !activeBook) return;
+
+      const savedProg = state.readingProgress?.[book.id] || safeJsonParse(localStorage.getItem(`saad_prog_${book.id}`), null);
 
       if (activeFormat === "epub") {
-        await mountEpubReader(buffer, savedProg);
+        await mountEpubReader(buffer, savedProg, mySession);
       } else {
-        await mountPdfReader(buffer, savedProg);
+        await mountPdfReader(buffer, savedProg, mySession);
       }
+      if (mySession !== openSessionToken || !activeBook) return;
+
       sessionStartPage = currentPage;
       renderTocDrawer();
+      updateBookmarkButtonUi();
       resetAutoHideTimer();
     } catch (err) {
+      if (err?.name === "AbortError" || mySession !== openSessionToken) return;
       $("pdf-viewport").innerHTML = `
         <div class="empty-state" style="margin-top:40px;max-width:440px;">
           <strong style="display:block;margin-bottom:6px;color:var(--danger);">تعذّر فتح الكتاب</strong>
-          <span>${escapeHtml(err.message)}</span>
+          <span>${escapeHtml(err?.message || "حدث خطأ غير متوقع أثناء فتح الملف.")}</span>
         </div>`;
-      showToast("تعذّر فتح الكتاب", err.message, "error", 4500);
+      showToast("تعذّر فتح الكتاب", err?.message || "", "error", 4500);
     }
   }
 
   /* ==========================================================================
-     3. محرك PDF (مع إصلاح الخطوط العربية cMapUrl + تظليل مرئي ثابت + كشف الكتب المصوّرة)
+     3. محرك PDF (خرائط عربية + تتبع حي للصفحات + تحميل متسلسل بلا وميض)
      ========================================================================== */
 
-  async function mountPdfReader(arrayBuffer, savedProg) {
+  function setupPdfScrollObserver() {
+    disconnectPageObserver();
+    if (readerMode !== "scroll" || !("IntersectionObserver" in window)) return;
+    const stage = $("reader-stage");
+    if (!stage) return;
+
+    pageObserver = new IntersectionObserver((entries) => {
+      if (!activeBook || activeFormat !== "pdf" || readerMode !== "scroll") return;
+      let bestPage = null;
+      let bestRatio = 0;
+      entries.forEach((entry) => {
+        if (entry.isIntersecting && entry.intersectionRatio >= bestRatio) {
+          bestRatio = entry.intersectionRatio;
+          bestPage = Number(entry.target.dataset.page) || null;
+        }
+      });
+      if (bestPage && bestPage !== currentPage && bestPage <= maxAllowedPage) {
+        currentPage = bestPage;
+        updatePageMetaUi();
+        updateBookmarkButtonUi();
+        updateSmartHintForPdfPage(bestPage);
+      }
+    }, { root: stage, threshold: [0.35, 0.6, 0.85] });
+  }
+
+  function updateSmartHintForPdfPage(pageNum) {
+    const hint = $("reader-smart-hint");
+    if (!hint) return;
+    const cached = pdfPageTextCache.get(pageNum);
+    if (cached === undefined) return;
+    hint.textContent = cached.length < 15
+      ? "هذه الصفحة مصوّرة — استخدم زر الالتقاط لحفظ اقتباس أو ملاحظة مرتبطة بالصفحة."
+      : "اضغط مطولاً لتحديد جملة وتظليلها أو استخراج بطاقة اقتباس فنية.";
+  }
+
+  async function mountPdfReader(arrayBuffer, savedProg, mySession) {
     if (!window.pdfjsLib) await loadExternalScript(PDFJS_URL);
+    if (mySession !== openSessionToken) return;
     window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
 
     const loadingTask = window.pdfjsLib.getDocument({
@@ -455,7 +605,13 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
       useSystemFonts: true
     });
 
-    pdfDoc = await loadingTask.promise;
+    const loadedDoc = await loadingTask.promise;
+    if (mySession !== openSessionToken) {
+      loadedDoc.destroy().catch(() => {});
+      return;
+    }
+
+    pdfDoc = loadedDoc;
     totalPages = pdfDoc.numPages || 1;
     maxAllowedPage = activeOpts.previewPercent > 0
       ? Math.max(1, Math.ceil((totalPages * activeOpts.previewPercent) / 100))
@@ -465,6 +621,7 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
 
     $("epub-viewport").classList.add("hidden");
     $("pdf-viewport").classList.remove("hidden");
+    $("reader-progress-range").min = "1";
     $("reader-progress-range").max = String(maxAllowedPage);
     $("reader-progress-range").value = String(currentPage);
 
@@ -474,38 +631,68 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
 
   async function renderPdfView() {
     if (!pdfDoc) return;
+    const myRender = ++renderToken;
+    cancelActivePdfRenderTasks();
+    disconnectPageObserver();
+
     const viewportEl = $("pdf-viewport");
     viewportEl.innerHTML = "";
+    highestRenderedPage = 0;
 
     if (readerMode === "page") {
-      await appendPdfPage(currentPage, viewportEl);
+      await appendPdfPage(currentPage, viewportEl, myRender);
+      if (myRender === renderToken) $("reader-stage").scrollTop = 0;
+      return;
+    }
+
+    setupPdfScrollObserver();
+    const start = Math.max(1, currentPage);
+    const initialEnd = Math.min(maxAllowedPage, start + 4);
+    for (let p = start; p <= initialEnd; p++) {
+      if (myRender !== renderToken) return;
+      await appendPdfPage(p, viewportEl, myRender);
+      highestRenderedPage = p;
+    }
+
+    if (myRender === renderToken) {
       $("reader-stage").scrollTop = 0;
-    } else {
-      const start = Math.max(1, currentPage);
-      const end = Math.min(maxAllowedPage, start + 5);
-      for (let p = start; p <= end; p++) {
-        await appendPdfPage(p, viewportEl);
-      }
-      if (end < maxAllowedPage) {
-        const moreBtn = document.createElement("button");
-        moreBtn.type = "button";
-        moreBtn.className = "btn btn-soft btn-sm";
-        moreBtn.textContent = `تحميل الصفحات التالية (${end + 1} – ${Math.min(maxAllowedPage, end + 6)})`;
-        moreBtn.addEventListener("click", async () => {
-          moreBtn.remove();
-          const nextEnd = Math.min(maxAllowedPage, end + 6);
-          for (let p = end + 1; p <= nextEnd; p++) await appendPdfPage(p, viewportEl);
-          currentPage = nextEnd;
-          updatePageMetaUi();
-          if (nextEnd < maxAllowedPage) renderPdfView();
-        });
-        viewportEl.appendChild(moreBtn);
-      }
+      appendLoadMorePdfButton(viewportEl, myRender);
     }
   }
 
-  async function appendPdfPage(pageNum, container) {
+  function appendLoadMorePdfButton(viewportEl, myRender) {
+    if (highestRenderedPage >= maxAllowedPage || myRender !== renderToken) return;
+    const nextStart = highestRenderedPage + 1;
+    const nextEnd = Math.min(maxAllowedPage, highestRenderedPage + 6);
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "btn btn-soft btn-sm";
+    moreBtn.style.margin = "8px auto 24px";
+    moreBtn.textContent = `تحميل الصفحات التالية (${nextStart} – ${nextEnd})`;
+    moreBtn.addEventListener("click", async () => {
+      moreBtn.disabled = true;
+      moreBtn.textContent = "جاري تجهيز الصفحات...";
+      try {
+        for (let p = nextStart; p <= nextEnd; p++) {
+          if (myRender !== renderToken || !pdfDoc) return;
+          await appendPdfPage(p, viewportEl, myRender);
+          highestRenderedPage = p;
+        }
+        moreBtn.remove();
+        appendLoadMorePdfButton(viewportEl, myRender);
+      } catch {
+        moreBtn.disabled = false;
+        moreBtn.textContent = `إعادة المحاولة (${nextStart} – ${nextEnd})`;
+      }
+    });
+    viewportEl.appendChild(moreBtn);
+  }
+
+  async function appendPdfPage(pageNum, container, myRender) {
+    if (!pdfDoc || myRender !== renderToken) return;
     const page = await pdfDoc.getPage(pageNum);
+    if (myRender !== renderToken) return;
+
     const stageW = Math.min(window.innerWidth - 20, 780);
     const unscaled = page.getViewport({ scale: 1 });
     const baseScale = (stageW / unscaled.width) * (readerZoom / 100);
@@ -518,12 +705,12 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     wrap.style.height = `${viewport.height}px`;
 
     const canvas = document.createElement("canvas");
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.25);
     canvas.width = Math.floor(viewport.width * dpr);
     canvas.height = Math.floor(viewport.height * dpr);
     canvas.style.width = `${viewport.width}px`;
     canvas.style.height = `${viewport.height}px`;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: false });
     ctx.scale(dpr, dpr);
     wrap.appendChild(canvas);
 
@@ -533,29 +720,42 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
 
     const textLayer = document.createElement("div");
     textLayer.className = "pdf-text-layer";
+    textLayer.setAttribute("dir", "auto");
     wrap.appendChild(textLayer);
     container.appendChild(wrap);
 
-    await page.render({ canvasContext: ctx, viewport }).promise;
+    if (pageObserver) pageObserver.observe(wrap);
+
+    const task = page.render({ canvasContext: ctx, viewport });
+    activePdfRenderTasks.add(task);
+    try {
+      await task.promise;
+    } catch (err) {
+      if (err?.name === "RenderingCancelledException") return;
+      throw err;
+    } finally {
+      activePdfRenderTasks.delete(task);
+    }
+
+    if (myRender !== renderToken) return;
 
     try {
       const textContent = await page.getTextContent();
+      if (myRender !== renderToken) return;
+
       const rawJoined = textContent.items.map((it) => it.str || "").join(" ").trim();
       pdfPageTextCache.set(pageNum, normalizeExtractedArabicText(rawJoined));
 
-      // تحديث الإرشاد الذكي تلقائياً إذا اكتشف أن الصفحة مصوّرة (Scanned PDF)
-      if (pageNum === currentPage && $("reader-smart-hint")) {
-        $("reader-smart-hint").textContent = rawJoined.length < 15
-          ? "هذه الصفحة مصوّرة — استخدم زر الالتقاط لحفظ اقتباس أو ملاحظة مرتبطة بالصفحة."
-          : "اضغط مطولاً لتحديد جملة وتظليلها أو استخراج بطاقة اقتباس فنية.";
-      }
+      if (pageNum === currentPage) updateSmartHintForPdfPage(pageNum);
 
+      const frag = document.createDocumentFragment();
       textContent.items.forEach((item) => {
         if (!item.str) return;
         const tx = window.pdfjsLib.Util.transform(viewport.transform, item.transform);
         const fontHeight = Math.hypot(tx[2], tx[3]) || 12;
         const span = document.createElement("span");
         span.textContent = item.str;
+        span.setAttribute("dir", "auto");
         span.style.left = `${tx[4]}px`;
         span.style.top = `${tx[5] - fontHeight}px`;
         span.style.fontSize = `${fontHeight}px`;
@@ -563,8 +763,9 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
         if (item.width > 0) {
           span.style.width = `${item.width * viewport.scale}px`;
         }
-        textLayer.appendChild(span);
+        frag.appendChild(span);
       });
+      textLayer.appendChild(frag);
     } catch { /* ignore scanned pages */ }
 
     paintPdfPageHighlights(wrap, pageNum);
@@ -575,27 +776,31 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     const layer = pageWrap.querySelector(".pdf-highlights-layer");
     if (!layer) return;
     layer.innerHTML = "";
-    const list = getBookHighlights(activeBook.id).filter((h) => Number(h.page) === Number(pageNum) && Array.isArray(h.rects));
+    const list = getBookHighlights(activeBook.id).filter(
+      (h) => Number(h.page) === Number(pageNum) && Array.isArray(h.rects) && h.rects.length
+    );
     list.forEach((h) => {
+      const safeColor = sanitizeHlColor(h.color);
       h.rects.forEach((r) => {
         const div = document.createElement("div");
-        div.className = `pdf-hl-rect hl-${h.color || "yellow"}`;
-        div.style.left = `${r.x}%`;
-        div.style.top = `${r.y}%`;
-        div.style.width = `${r.w}%`;
-        div.style.height = `${r.h}%`;
+        div.className = `pdf-hl-rect hl-${safeColor}`;
+        div.style.left = `${Math.max(0, Math.min(100, Number(r.x) || 0))}%`;
+        div.style.top = `${Math.max(0, Math.min(100, Number(r.y) || 0))}%`;
+        div.style.width = `${Math.max(0, Math.min(100, Number(r.w) || 0))}%`;
+        div.style.height = `${Math.max(0, Math.min(100, Number(r.h) || 0))}%`;
         layer.appendChild(div);
       });
     });
   }
 
   /* ==========================================================================
-     4. محرك EPUB
+     4. محرك EPUB (دعم القفز السريع + وضع التمرير/الصفحات + وضع الانغماس)
      ========================================================================== */
 
-  async function mountEpubReader(arrayBuffer, savedProg) {
+  async function mountEpubReader(arrayBuffer, savedProg, mySession) {
     if (!window.JSZip) await loadExternalScript(JSZIP_URL);
     if (!window.ePub) await loadExternalScript(EPUBJS_URL);
+    if (mySession !== openSessionToken) return;
 
     $("pdf-viewport").classList.add("hidden");
     const epubEl = $("epub-viewport");
@@ -612,9 +817,21 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
 
     applyEpubStyle();
     await epubRendition.display(savedProg?.cfi || undefined);
+    if (mySession !== openSessionToken) return;
 
     getBookHighlights(activeBook.id).forEach((h) => {
       if (h.cfiRange) applyEpubAnnotation(h.cfiRange, h.color || "yellow");
+    });
+
+    epubRendition.on("click", (e) => {
+      if (e?.target?.closest?.("a, button")) return;
+      const iframeWin = e?.view || window;
+      if (iframeWin.getSelection?.()?.toString()?.trim()) return;
+      const overlay = $("reader-overlay");
+      overlay?.classList.toggle("immersive");
+      closeAllReaderSheets();
+      hideHighlightBar();
+      if (!overlay?.classList.contains("immersive")) resetAutoHideTimer();
     });
 
     epubRendition.on("selected", (cfiRange, contents) => {
@@ -625,29 +842,40 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     });
 
     epubRendition.on("relocated", (location) => {
+      if (!activeBook) return;
       currentCfi = location?.start?.cfi || "";
-      const pct = epubBook.locations?.percentageFromCfi
+      const pct = epubLocationsReady && epubBook?.locations?.percentageFromCfi
         ? Math.round((epubBook.locations.percentageFromCfi(currentCfi) || 0) * 100)
-        : 0;
-      currentPage = Math.max(1, pct);
-      totalPages = 100;
+        : Math.round((location?.start?.percentage || 0) * 100);
+
       maxAllowedPage = activeOpts.previewPercent > 0 ? activeOpts.previewPercent : 100;
       if (activeOpts.previewPercent > 0 && pct > maxAllowedPage) {
         showToast("انتهت المعاينة المجانية", "اشترك لمتابعة قراءة الكتاب كاملاً.", "info");
         epubRendition.prev();
         return;
       }
-      $("reader-progress-range").max = "100";
-      $("reader-progress-range").value = String(pct);
-      $("reader-page-meta").textContent = `الفصل الحالي · ${pct}%`;
+
+      currentPage = Math.max(1, pct);
+      totalPages = 100;
+      $("reader-progress-range").min = "0";
+      $("reader-progress-range").max = String(maxAllowedPage);
+      $("reader-progress-range").value = String(Math.min(maxAllowedPage, pct));
+      $("reader-page-meta").textContent = `القراءة التفاعلية · ${pct}%`;
       updateProgressRing(pct);
+      updateBookmarkButtonUi();
       scheduleProgressSave(pct, currentCfi);
     });
 
     if ($("reader-smart-hint")) {
       $("reader-smart-hint").textContent = "كتاب EPUB تفاعلي: حدّد أي كلمة أو جملة للتظليل أو المعجم الفوري أو بطاقة الاقتباس.";
     }
-    epubBook.ready.then(() => epubBook.locations.generate(1200)).catch(() => {});
+
+    epubBook.ready
+      .then(() => epubBook.locations.generate(1200))
+      .then(() => {
+        if (mySession === openSessionToken) epubLocationsReady = true;
+      })
+      .catch(() => {});
   }
 
   function applyEpubStyle() {
@@ -663,7 +891,7 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
       body: {
         background: `${p.bg} !important`,
         color: `${p.color} !important`,
-        "font-family": "'Amiri', 'Tajawal', serif !important`,
+        "font-family": "'Amiri', 'Tajawal', serif !important",
         "font-size": `${readerZoom}% !important`,
         "line-height": "1.95 !important",
         direction: "rtl !important"
@@ -680,12 +908,12 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
       rose: "rgba(251, 113, 133, 0.40)"
     };
     try {
-      epubRendition.annotations.highlight(cfiRange, {}, () => {}, "", { fill: fillMap[color] || fillMap.yellow });
+      epubRendition.annotations.highlight(cfiRange, {}, () => {}, "", { fill: fillMap[sanitizeHlColor(color)] || fillMap.yellow });
     } catch { /* ignore */ }
   }
 
   /* ==========================================================================
-     5. حلقة التقدم الدائرية، عدسة التركيز، التظليل، البحث داخل الكتاب، والمعجم الفوري
+     5. حلقة التقدم، الإشارة المرجعية، عدسة التركيز، التظليل، البحث، والمعجم الفوري
      ========================================================================== */
 
   function updateProgressRing(pct) {
@@ -701,6 +929,17 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
 
   function updateZoomDisplay() {
     if ($("reader-zoom-val")) $("reader-zoom-val").textContent = `${readerZoom}%`;
+  }
+
+  function updateBookmarkButtonUi() {
+    const btn = $("btn-reader-bookmark");
+    const icon = btn?.querySelector(".ms-icon");
+    if (!icon || !activeBook) return;
+    const hasBm = getBookHighlights(activeBook.id).some(
+      (h) => h.color === "bookmark" && (activeFormat === "epub" ? h.cfiRange === currentCfi : Number(h.page) === Number(currentPage))
+    );
+    icon.textContent = hasBm ? "bookmark" : "bookmark_border";
+    btn.classList.toggle("active", hasBm);
   }
 
   function updateFocusLensUi() {
@@ -764,6 +1003,8 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     if (!cleaned || cleaned.length < 2) return;
 
     const pageRect = pageWrap.getBoundingClientRect();
+    if (pageRect.width <= 0 || pageRect.height <= 0) return;
+
     const clientRects = Array.from(range.getClientRects()).filter((r) => r.width > 1 && r.height > 1);
     const normRects = clientRects.map((r) => ({
       x: Number((((r.left - pageRect.left) / pageRect.width) * 100).toFixed(2)),
@@ -796,12 +1037,13 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
 
   async function applyHighlightColor(color) {
     if (!pendingSelection || !activeBook) return;
+    const safeColor = sanitizeHlColor(color);
     const rec = {
       bookId: activeBook.id,
       bookTitle: activeBook.title || "كتاب",
       page: pendingSelection.page,
       text: pendingSelection.text,
-      color,
+      color: safeColor,
       rects: pendingSelection.rects || [],
       cfiRange: pendingSelection.cfiRange || ""
     };
@@ -811,7 +1053,7 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
       const wrap = document.querySelector(`.pdf-page-wrap[data-page="${rec.page}"]`);
       if (wrap) paintPdfPageHighlights(wrap, rec.page);
     } else if (rec.cfiRange) {
-      applyEpubAnnotation(rec.cfiRange, color);
+      applyEpubAnnotation(rec.cfiRange, safeColor);
     }
 
     window.getSelection()?.removeAllRanges();
@@ -820,7 +1062,7 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     showToast("تم تثبيت التظليل في مكانه", "حُفظ أيضاً في «الاقتباسات والإشارات».", "success", 2200);
   }
 
-  /** البحث الذكي داخل جميع صفحات الكتاب */
+  /** البحث الذكي القابل للإلغاء داخل جميع صفحات الكتاب */
   async function runInBookSearch(rawQuery) {
     const box = $("reader-search-results");
     if (!box || !activeBook) return;
@@ -830,11 +1072,13 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
       return;
     }
 
+    const mySearch = ++searchToken;
     box.innerHTML = `<p class="field-hint" style="text-align:center;">جاري البحث الذكي في الصفحات...</p>`;
     const hits = [];
 
     if (activeFormat === "pdf" && pdfDoc) {
       for (let p = 1; p <= maxAllowedPage; p++) {
+        if (mySearch !== searchToken || !activeBook) return;
         let txt = pdfPageTextCache.get(p);
         if (txt === undefined) {
           try {
@@ -848,14 +1092,24 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
         }
         const score = smartMatchScore(txt, q);
         if (score > 0) {
-          const idx = normalizeNameKey(txt).indexOf(q.split(" ")[0]);
-          const snippet = txt.slice(Math.max(0, idx - 35), Math.max(120, idx + 110)).trim();
+          const firstTok = q.split(" ")[0] || "";
+          const normTxt = normalizeNameKey(txt);
+          const idx = Math.max(0, normTxt.indexOf(firstTok));
+          const snippet = txt.slice(Math.max(0, idx - 35), Math.max(120, idx + 115)).trim();
           hits.push({ page: p, snippet, score });
           if (hits.length >= 25) break;
         }
+        if (p % 10 === 0) await new Promise((r) => setTimeout(r, 0));
       }
     } else if (activeFormat === "epub" && epubBook?.spine?.spineItems) {
-      for (const item of epubBook.spine.spineItems) {
+      const spineItems = epubBook.spine.spineItems;
+      const limitSpine = activeOpts.previewPercent > 0
+        ? Math.max(1, Math.ceil((spineItems.length * activeOpts.previewPercent) / 100))
+        : spineItems.length;
+
+      for (let i = 0; i < limitSpine; i++) {
+        if (mySearch !== searchToken || !activeBook) return;
+        const item = spineItems[i];
         try {
           await item.load(epubBook.load.bind(epubBook));
           const txt = normalizeExtractedArabicText(item.document?.body?.innerText || "");
@@ -869,17 +1123,20 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
       }
     }
 
+    if (mySearch !== searchToken) return;
+
     if (!hits.length) {
       box.innerHTML = `<div class="empty-state">لم يُعثر على «${escapeHtml(rawQuery)}» داخل النص القابل للقراءة في هذا الكتاب.</div>`;
       return;
     }
 
     hits.sort((a, b) => b.score - a.score);
-    box.innerHTML = hits.map((h) => `
-      <div class="glass-inset" style="padding:10px 12px;cursor:pointer;" data-jump-search-page="${escapeHtml(h.page || "")}" data-jump-search-cfi="${escapeHtml(h.cfi || "")}">
-        <span class="pill-tag pill-accent" style="margin-bottom:4px;">${h.page ? `صفحة ${h.page}` : "موضع مطابق"}</span>
-        <div class="safe-text" style="font-size:0.83rem;line-height:1.6;">…${escapeHtml(h.snippet)}…</div>
-      </div>`).join("");
+    box.innerHTML = `<p class="field-hint" style="margin-bottom:6px;">عُثر على ${hits.length} نتيجة مطابقة:</p>` +
+      hits.map((h) => `
+        <div class="glass-inset" style="padding:10px 12px;cursor:pointer;" data-jump-search-page="${escapeHtml(h.page || "")}" data-jump-search-cfi="${escapeHtml(h.cfi || "")}">
+          <span class="pill-tag pill-accent" style="margin-bottom:4px;">${h.page ? `صفحة ${h.page}` : "موضع مطابق"}</span>
+          <div class="safe-text" style="font-size:0.83rem;line-height:1.6;">…${escapeHtml(h.snippet)}…</div>
+        </div>`).join("");
   }
 
   /** المعجم الفوري للكلمات العربية دون مغادرة القارئ */
@@ -903,7 +1160,6 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
         return;
       }
 
-      // تراجع إلى خلاصة ويكيبيديا العربية
       const wikiRes = await fetch(`https://ar.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(cleanWord)}`);
       if (wikiRes.ok) {
         const wData = await wikiRes.json();
@@ -921,13 +1177,13 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
   }
 
   /* ==========================================================================
-     6. التقدم والمزامنة والإغلاق مع بطاقة إنجاز الجلسة
+     6. التقدم والمزامنة والتنقل الدقيق وإغلاق الجلسة
      ========================================================================== */
 
   function updatePageMetaUi() {
     const pct = totalPages > 0 ? Math.round((currentPage / totalPages) * 100) : 0;
     $("reader-page-meta").textContent = `صفحة ${currentPage} من ${totalPages}`;
-    $("reader-progress-range").value = String(currentPage);
+    $("reader-progress-range").value = String(Math.min(maxAllowedPage, currentPage));
     updateProgressRing(pct);
     scheduleProgressSave(pct, currentCfi);
   }
@@ -947,7 +1203,7 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
 
     clearTimeout(progressSyncTimer);
     progressSyncTimer = setTimeout(async () => {
-      if (state.user && !activeOpts.isLocal) {
+      if (state.user && !activeOpts.isLocal && activeBook) {
         await setDoc(doc(db, "users", state.user.uid), {
           readingProgress: { [activeBook.id]: payload },
           updatedAt: serverTimestamp()
@@ -957,20 +1213,56 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     }, 1200);
   }
 
-  async function goToPage(targetPage) {
+  async function stepPage(delta) {
     resetAutoHideTimer();
     if (activeFormat === "epub" && epubRendition) {
-      if (targetPage > currentPage) await epubRendition.next();
+      if (delta > 0) await epubRendition.next();
       else await epubRendition.prev();
       return;
     }
-    const clamped = Math.min(maxAllowedPage, Math.max(1, Number(targetPage) || 1));
-    if (targetPage > maxAllowedPage && activeOpts.previewPercent > 0) {
+    await jumpToPage(currentPage + delta);
+  }
+
+  async function jumpToPage(targetVal) {
+    resetAutoHideTimer();
+    const numeric = Number(targetVal);
+    if (Number.isNaN(numeric)) return;
+
+    if (activeFormat === "epub" && epubRendition) {
+      const clampedPct = Math.min(maxAllowedPage, Math.max(0, numeric));
+      if (epubLocationsReady && epubBook?.locations?.cfiFromPercentage) {
+        const cfi = epubBook.locations.cfiFromPercentage(clampedPct / 100);
+        if (cfi) {
+          await epubRendition.display(cfi);
+          return;
+        }
+      }
+      if (clampedPct > currentPage) await epubRendition.next();
+      else await epubRendition.prev();
+      return;
+    }
+
+    const clamped = Math.min(maxAllowedPage, Math.max(1, Math.round(numeric)));
+    if (numeric > maxAllowedPage && activeOpts.previewPercent > 0) {
       showToast("انتهت صفحات المعاينة المجانية", "اشترك لمتابعة الكتاب كاملاً.", "info");
     }
+
+    // إذا كانت الصفحة معروضة بالفعل في وضع التمرير، انتقل إليها بسلاسة دون إعادة رسم
+    if (readerMode === "scroll") {
+      const existing = document.querySelector(`.pdf-page-wrap[data-page="${clamped}"]`);
+      if (existing) {
+        currentPage = clamped;
+        existing.scrollIntoView({ behavior: "smooth", block: "start" });
+        updatePageMetaUi();
+        updateBookmarkButtonUi();
+        return;
+      }
+    }
+
     currentPage = clamped;
     await renderPdfView();
     updatePageMetaUi();
+    updateBookmarkButtonUi();
   }
 
   function applyReaderThemeUi() {
@@ -995,24 +1287,41 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
       return;
     }
     listEl.innerHTML = hls.map((h) => `
-      <div class="glass-inset" style="padding:10px 12px;cursor:pointer;" data-jump-hl-page="${escapeHtml(h.page || 1)}" data-jump-hl-cfi="${escapeHtml(h.cfiRange || "")}">
-        <div class="inline-actions" style="justify-content:space-between;margin-bottom:4px;">
-          <span class="pill-tag pill-accent">${h.page ? `صفحة ${h.page}` : "إشارة"}</span>
-          <span class="field-hint">${h.color === "bookmark" ? "إشارة مرجعية" : "تظليل"}</span>
+      <div class="glass-inset" style="padding:10px 12px;display:flex;align-items:flex-start;gap:8px;">
+        <div style="flex:1;min-width:0;cursor:pointer;" data-jump-hl-page="${escapeHtml(h.page || 1)}" data-jump-hl-cfi="${escapeHtml(h.cfiRange || "")}">
+          <div class="inline-actions" style="justify-content:space-between;margin-bottom:4px;">
+            <span class="pill-tag pill-accent">${h.page ? `صفحة ${h.page}` : "إشارة"}</span>
+            <span class="field-hint">${h.color === "bookmark" ? "إشارة مرجعية" : "تظليل"}</span>
+          </div>
+          <div class="safe-text" style="font-size:0.84rem;line-height:1.58;">${escapeHtml(h.text || "")}</div>
         </div>
-        <div class="safe-text" style="font-size:0.84rem;line-height:1.58;">${escapeHtml(h.text || "")}</div>
+        <button type="button" class="icon-btn icon-btn-sm" data-del-reader-hl="${escapeHtml(h.id || "")}" title="حذف">
+          <span class="ms-icon">delete</span>
+        </button>
       </div>`).join("");
   }
 
   function cleanupReaderState() {
+    openSessionToken++;
+    renderToken++;
+    searchToken++;
     clearTimeout(progressSyncTimer);
     clearTimeout(autoHideTimer);
+    clearTimeout(resizeTimer);
     clearInterval(readingMinuteTicker);
+
+    if (activeFetchController) {
+      try { activeFetchController.abort(); } catch { /* ignore */ }
+      activeFetchController = null;
+    }
+    cancelActivePdfRenderTasks();
+    disconnectPageObserver();
     ambient.stop();
     hideHighlightBar();
     closeAllReaderSheets();
     focusLensActive = false;
     updateFocusLensUi();
+
     if (epubRendition) { try { epubRendition.destroy(); } catch { /* ignore */ } epubRendition = null; }
     if (epubBook) { try { epubBook.destroy(); } catch { /* ignore */ } epubBook = null; }
     if (pdfDoc) { try { pdfDoc.destroy(); } catch { /* ignore */ } pdfDoc = null; }
@@ -1020,6 +1329,7 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
   }
 
   function closeReader() {
+    if (!activeBook) return;
     const minutesRead = Math.floor((Date.now() - sessionStartTime) / 60000);
     const pagesDelta = Math.max(0, currentPage - sessionStartPage);
     const pct = totalPages > 0 ? Math.round((currentPage / totalPages) * 100) : 0;
@@ -1042,16 +1352,27 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
   }
 
   /* ==========================================================================
-     7. ربط كافة أدوات القارئ
+     7. ربط كافة أدوات القارئ والاختصارات وإعادة التكيّف مع الشاشة
      ========================================================================== */
 
   function bind() {
     setupFocusLensDrag();
 
     $("btn-reader-close")?.addEventListener("click", closeReader);
-    $("btn-reader-prev")?.addEventListener("click", () => goToPage(currentPage - 1));
-    $("btn-reader-next")?.addEventListener("click", () => goToPage(currentPage + 1));
-    $("reader-progress-range")?.addEventListener("change", (e) => goToPage(Number(e.target.value)));
+    $("btn-reader-prev")?.addEventListener("click", () => stepPage(-1));
+    $("btn-reader-next")?.addEventListener("click", () => stepPage(1));
+
+    $("reader-progress-range")?.addEventListener("input", (e) => {
+      const val = Number(e.target.value);
+      if (activeFormat === "epub") {
+        $("reader-page-meta").textContent = `القراءة التفاعلية · ${val}%`;
+        updateProgressRing(val);
+      } else {
+        $("reader-page-meta").textContent = `صفحة ${val} من ${totalPages}`;
+        updateProgressRing(totalPages > 0 ? Math.round((val / totalPages) * 100) : 0);
+      }
+    });
+    $("reader-progress-range")?.addEventListener("change", (e) => jumpToPage(Number(e.target.value)));
 
     // التكبير والتصغير الدقيق
     $("btn-reader-zoom-in")?.addEventListener("click", () => {
@@ -1074,11 +1395,35 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     // وضع الانغماس عند النقر وسط الصفحة
     $("reader-stage")?.addEventListener("click", (e) => {
       if (window.getSelection()?.toString()?.trim()) return;
-      if (e.target.closest("button, a, input")) return;
+      if (e.target.closest("button, a, input, select, textarea")) return;
       const overlay = $("reader-overlay");
       overlay?.classList.toggle("immersive");
       closeAllReaderSheets();
+      hideHighlightBar();
       if (!overlay?.classList.contains("immersive")) resetAutoHideTimer();
+    });
+
+    // اختصارات لوحة المفاتيح للقارئ (مع احترام اتجاه العربية RTL)
+    document.addEventListener("keydown", (e) => {
+      if (!activeBook) return;
+      if (e.target.closest("input, textarea, select")) return;
+      if (e.key === "Escape") {
+        if (anyReaderSheetOpen()) closeAllReaderSheets();
+        else closeReader();
+      } else if (e.key === "ArrowLeft") {
+        stepPage(1);
+      } else if (e.key === "ArrowRight") {
+        stepPage(-1);
+      }
+    });
+
+    // إعادة ملاءمة عرض PDF عند تدوير الشاشة
+    window.addEventListener("resize", () => {
+      if (!activeBook || activeFormat !== "pdf") return;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (activeBook && activeFormat === "pdf") renderPdfView();
+      }, 280);
     });
 
     document.addEventListener("mouseup", handlePdfSelectionChange);
@@ -1124,16 +1469,24 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
 
     $("btn-reader-bookmark")?.addEventListener("click", async () => {
       if (!activeBook) return;
+      const existing = getBookHighlights(activeBook.id).find(
+        (h) => h.color === "bookmark" && (activeFormat === "epub" ? h.cfiRange === currentCfi : Number(h.page) === Number(currentPage))
+      );
+      if (existing) {
+        await deleteHighlightRecord(existing.id);
+        return;
+      }
       await saveHighlightRecord({
         bookId: activeBook.id,
         bookTitle: activeBook.title,
         page: currentPage,
-        text: `إشارة مرجعية عند الصفحة ${currentPage}`,
+        text: activeFormat === "epub" ? `إشارة مرجعية عند ${currentPage}%` : `إشارة مرجعية عند الصفحة ${currentPage}`,
         color: "bookmark",
         rects: [],
         cfiRange: currentCfi
       });
       renderTocDrawer();
+      updateBookmarkButtonUi();
       showToast("تمت إضافة إشارة مرجعية", "", "success", 1800);
     });
 
@@ -1177,7 +1530,10 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
         setTimeout(() => $("input-reader-search")?.focus(), 60);
       }
     });
-    $("btn-close-reader-search")?.addEventListener("click", () => $("reader-search-sheet")?.classList.add("hidden"));
+    $("btn-close-reader-search")?.addEventListener("click", () => {
+      searchToken++;
+      $("reader-search-sheet")?.classList.add("hidden");
+    });
     $("form-reader-search")?.addEventListener("submit", (e) => {
       e.preventDefault();
       runInBookSearch($("input-reader-search")?.value || "");
@@ -1189,7 +1545,7 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
       if (activeFormat === "epub" && row.dataset.jumpSearchCfi && epubRendition) {
         epubRendition.display(row.dataset.jumpSearchCfi);
       } else if (row.dataset.jumpSearchPage) {
-        goToPage(Number(row.dataset.jumpSearchPage));
+        jumpToPage(Number(row.dataset.jumpSearchPage));
       }
     });
 
@@ -1213,7 +1569,7 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
         bookTitle: activeBook.title,
         page: currentPage,
         text,
-        color: $("scan-quote-color")?.value || "yellow",
+        color: sanitizeHlColor($("scan-quote-color")?.value),
         rects: [],
         cfiRange: currentCfi
       });
@@ -1251,19 +1607,26 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
     $("btn-close-reader-dict")?.addEventListener("click", () => $("reader-dict-sheet")?.classList.add("hidden"));
 
     $("reader-toc-list")?.addEventListener("click", (e) => {
+      const delBtn = e.target.closest("[data-del-reader-hl]");
+      if (delBtn) {
+        deleteHighlightRecord(delBtn.dataset.delReaderHl);
+        return;
+      }
       const row = e.target.closest("[data-jump-hl-page]");
       if (!row) return;
       closeAllReaderSheets();
       if (activeFormat === "epub" && row.dataset.jumpHlCfi && epubRendition) {
         epubRendition.display(row.dataset.jumpHlCfi);
       } else {
-        goToPage(Number(row.dataset.jumpHlPage) || 1);
+        jumpToPage(Number(row.dataset.jumpHlPage) || 1);
       }
     });
 
     $$(".rtheme-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        readerTheme = btn.dataset.rtheme;
+        const nextTheme = btn.dataset.rtheme;
+        if (!ALLOWED_THEMES.has(nextTheme)) return;
+        readerTheme = nextTheme;
         applyReaderThemeUi();
         saveBookReaderPrefs();
       });
@@ -1274,12 +1637,14 @@ export function createReaderEngineModule({ onProgressUpdated, onOpenTweetWithQuo
       applyReaderModeButtons();
       saveBookReaderPrefs();
       if (activeFormat === "pdf") renderPdfView();
+      else if (epubRendition) epubRendition.flow("paginated");
     });
     $("btn-reader-mode-scroll")?.addEventListener("click", () => {
       readerMode = "scroll";
       applyReaderModeButtons();
       saveBookReaderPrefs();
       if (activeFormat === "pdf") renderPdfView();
+      else if (epubRendition) epubRendition.flow("scrolled-doc");
     });
 
     $("reader-ambient-select")?.addEventListener("change", (e) => {
