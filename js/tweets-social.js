@@ -1,10 +1,9 @@
 /**
- * منصة «ص» الجامعة — وحدة التغريدات النصية، إعادة النشر، والبلاغات (js/tweets-social.js) v5.0
- * - تجربة نصية نقية بدون صور للمؤلفين ودور النشر والمكتبات والمؤسسات (ونخبة النقاد عند تفعيلها)
- * - محرر نصوص أدبي آمن (عنوان فرعي، خط عريض، مائل، اقتباس، فاصل زخرفي، ربط كتاب، حفظ مسودة تلقائي)
- * - حد أحرف أعلى للمشتركين (Pro: 2000 حرف مقابل 360 حرفاً)
- * - إعادة نشر تغريدة مع تعليق، إعادة نشر تعليق قارئ بأسلوب Threads، ونشر اقتباسات الكتب
- * - بلاغ واحد فريد لكل حساب مع إخفاء تلقائي عند تجاوز حد البلاغات
+ * منصة «ص» الجامعة — وحدة التغريدات النصية بأسلوب منصة X (js/tweets-social.js) v5.1
+ * - بطاقات تغريدات بأسلوب X الكامل (عمود صورة رمزية + اسم وختم التوثيق + شريط تفاعل متكامل)
+ * - محرك البحث الذكي المصوّر لربط الكتاب بالتغريدة (معاينة الغلاف والعنوان والمؤلف والناشر)
+ * - أدوات التنسيق الأدبي الآمن، حفظ المسودة التلقائي، حد 2000 حرف لمشتركي Pro
+ * - تحويل أي تغريدة لبطاقة اقتباس فنية (PNG)، إعادة النشر مع تعليق، إعادة نشر تعليقات القراء، والبلاغات
  */
 
 import {
@@ -28,12 +27,14 @@ import {
   $$,
   escapeHtml,
   normalizeNameKey,
+  smartFilterAndSort,
   toMs,
   formatRelativeTime,
   getPartnerById,
   getActiveProfile,
   renderSealHtml,
   formatSafeTweetHtml,
+  openQuoteCardModal,
   getPublicDomain,
   showToast,
   openModal,
@@ -46,19 +47,16 @@ const DRAFT_KEY = "saad_tweet_draft_v5";
 
 export function createTweetsSocialModule({
   openDetailView,
-  openBookDetail,
-  openPartnerDetail,
-  openAuthorDetail,
   reloadTweets
 }) {
   let activeQuotePayload = null;
+  let selectedAttachedBook = null;
 
   function canCurrentUserPost() {
     if (!state.user) return false;
     if (state.isAdmin) return true;
     if (toMs(state.userDoc?.restrictedUntil) > Date.now()) return false;
     if (state.userDoc?.canPost !== true) return false;
-    // إذا كان من نخبة النقاد (شارة بنفسجية) ولم يكن مؤلفاً أو جهة، نحترم مفتاح الإدارة
     if (state.userDoc?.badgeType === "purple" && !state.userDoc?.linkedAuthorId && !state.userDoc?.linkedPartnerId) {
       return state.appSettings?.elitePostingEnabled === true;
     }
@@ -82,6 +80,10 @@ export function createTweetsSocialModule({
     return raw / Math.pow((ageHours + 6) / 6, 0.55);
   }
 
+  /* ==========================================================================
+     1. بناء بطاقة التغريدة بأسلوب منصة X
+     ========================================================================== */
+
   function buildTweetCardHtml(t, compact = false) {
     const uid = state.user?.uid || "";
     const isLiked = uid && Array.isArray(t.likedBy) && t.likedBy.includes(uid);
@@ -93,79 +95,85 @@ export function createTweetsSocialModule({
       : `data-open-author="${escapeHtml(t.authorName || "")}"`;
 
     return `
-      <article class="tweet-card glass-panel">
-        <div class="tweet-head">
-          <div class="tweet-avatar" ${authorClickAttr} style="cursor:pointer;">
-            ${t.authorAvatarUrl
-              ? `<img src="${escapeHtml(t.authorAvatarUrl)}" alt="">`
-              : `<span>${escapeHtml((t.authorName || "ص").slice(0, 1))}</span>`}
-          </div>
-          <div class="tweet-author-col">
-            <div class="tweet-author-line">
-              <strong class="safe-text" ${authorClickAttr}>${escapeHtml(t.authorName || "كاتب")}</strong>
+      <article class="x-tweet-card glass-panel">
+        <div class="x-avatar" ${authorClickAttr}>
+          ${t.authorAvatarUrl
+            ? `<img src="${escapeHtml(t.authorAvatarUrl)}" alt="">`
+            : `<span>${escapeHtml((t.authorName || "ص").slice(0, 1))}</span>`}
+        </div>
+
+        <div class="x-content">
+          <div class="x-header">
+            <div class="x-author-meta">
+              <strong class="x-author-name safe-text" ${authorClickAttr}>${escapeHtml(t.authorName || "كاتب")}</strong>
               ${renderSealHtml(t.badgeType || "blue")}
+              <span class="x-time">· ${formatRelativeTime(t.createdAt)}</span>
               ${t.pinnedGlobal ? `<span class="pill-tag pill-accent">مثبّت</span>` : ""}
             </div>
-            <span class="tweet-time">${formatRelativeTime(t.createdAt)}</span>
+            <div class="inline-actions" style="gap:4px;">
+              ${isOwner ? `
+                <button type="button" class="icon-btn icon-btn-sm" data-del-my-tweet="${escapeHtml(t.id)}" title="حذف التغريدة">
+                  <span class="ms-icon">delete</span>
+                </button>` : ""}
+              <button type="button" class="icon-btn icon-btn-sm" data-report-target="tweet" data-report-id="${escapeHtml(t.id)}" data-report-uid="${escapeHtml(t.uid || "")}" data-report-author="${escapeHtml(t.authorName || "")}" data-report-excerpt="${escapeHtml(String(t.text || "").slice(0, 120))}" title="إبلاغ">
+                <span class="ms-icon">flag</span>
+              </button>
+            </div>
           </div>
-          ${isOwner ? `
-            <button type="button" class="icon-btn icon-btn-sm" data-del-my-tweet="${escapeHtml(t.id)}" title="حذف التغريدة">
-              <span class="ms-icon">delete</span>
-            </button>` : ""}
+
+          <div class="tweet-body safe-text" data-open-tweet="${escapeHtml(t.id)}" style="cursor:pointer;">
+            ${formatSafeTweetHtml(t.text)}
+          </div>
+
+          ${t.quoteText ? `
+            <div class="quote-embed">
+              <div class="inline-actions" style="gap:6px;margin-bottom:4px;">
+                <span class="pill-tag pill-neutral">${t.quoteType === "comment" ? "تعليق قارئ" : (t.quoteType === "highlight" ? "اقتباس من كتاب" : "تغريدة مقتبسة")}</span>
+                <strong>${escapeHtml(t.quoteAuthor || "")}</strong>
+              </div>
+              <div class="safe-text">${escapeHtml(t.quoteText)}</div>
+            </div>` : ""}
+
+          ${attachedBook ? `
+            <div class="tweet-book-chip" data-open-book="${escapeHtml(attachedBook.id)}">
+              ${attachedBook.coverUrl ? `<img src="${escapeHtml(attachedBook.coverUrl)}" alt="">` : ""}
+              <div style="flex:1;min-width:0;">
+                <strong class="safe-text" style="display:block;font-size:0.85rem;">${escapeHtml(attachedBook.title)}</strong>
+                <span class="field-hint">${escapeHtml(attachedBook.authorName || "")}</span>
+              </div>
+              <span class="ms-icon" style="color:var(--brand);font-size:18px;">chevron_left</span>
+            </div>` : ""}
+
+          ${!compact ? `
+            <div class="x-actions-bar">
+              <button type="button" class="tweet-act-btn" data-open-tweet="${escapeHtml(t.id)}" title="ردود">
+                <span class="ms-icon">chat_bubble_outline</span>
+                <span>${Number(t.repliesCount) || 0}</span>
+              </button>
+              ${canPost ? `
+                <button type="button" class="tweet-act-btn" data-quote-tweet="${escapeHtml(t.id)}" title="إعادة نشر مع تعليق">
+                  <span class="ms-icon">repeat</span>
+                  <span>${Number(t.repostsCount) || 0}</span>
+                </button>` : `
+                <span class="tweet-act-btn" style="pointer-events:none;opacity:0.6;">
+                  <span class="ms-icon">repeat</span>
+                  <span>${Number(t.repostsCount) || 0}</span>
+                </span>`}
+              <button type="button" class="tweet-act-btn ${isLiked ? "liked" : ""}" data-like-tweet="${escapeHtml(t.id)}" title="إعجاب">
+                <span class="ms-icon">favorite</span>
+                <span>${Number(t.likesCount) || 0}</span>
+              </button>
+              <button type="button" class="tweet-act-btn" data-save-tweet-quote="${escapeHtml(t.id)}" title="حفظ في اقتباساتي">
+                <span class="ms-icon">bookmark_border</span>
+              </button>
+              <button type="button" class="tweet-act-btn" data-card-tweet-id="${escapeHtml(t.id)}" title="تحويل إلى بطاقة فنية PNG">
+                <span class="ms-icon">image</span>
+              </button>
+              <button type="button" class="tweet-act-btn" data-share-link="${escapeHtml(`${getPublicDomain()}/?openType=tweet&openId=${encodeURIComponent(t.id)}`)}" title="مشاركة الرابط">
+                <span class="ms-icon">share</span>
+              </button>
+            </div>` : ""}
         </div>
-
-        <div class="tweet-body safe-text" data-open-tweet="${escapeHtml(t.id)}" style="cursor:pointer;">
-          ${formatSafeTweetHtml(t.text)}
-        </div>
-
-        ${t.quoteText ? `
-          <div class="quote-embed">
-            <div class="inline-actions" style="gap:5px;margin-bottom:4px;">
-              <span class="pill-tag pill-neutral">${t.quoteType === "comment" ? "إعادة نشر تعليق" : (t.quoteType === "highlight" ? "اقتباس من كتاب" : "إعادة نشر تغريدة")}</span>
-              <strong>${escapeHtml(t.quoteAuthor || "")}</strong>
-            </div>
-            <div class="safe-text">${escapeHtml(t.quoteText)}</div>
-          </div>` : ""}
-
-        ${attachedBook ? `
-          <div class="tweet-book-chip" data-open-book="${escapeHtml(attachedBook.id)}">
-            ${attachedBook.coverUrl ? `<img src="${escapeHtml(attachedBook.coverUrl)}" alt="">` : ""}
-            <div style="flex:1;min-width:0;">
-              <strong class="safe-text" style="display:block;font-size:0.84rem;">${escapeHtml(attachedBook.title)}</strong>
-              <span class="field-hint">${escapeHtml(attachedBook.authorName || "")}</span>
-            </div>
-            <span class="ms-icon" style="color:var(--brand);">arrow_back_ios</span>
-          </div>` : ""}
-
-        ${!compact ? `
-          <div class="tweet-actions">
-            <button type="button" class="tweet-act-btn ${isLiked ? "liked" : ""}" data-like-tweet="${escapeHtml(t.id)}">
-              <span class="ms-icon">favorite</span>
-              <span>${Number(t.likesCount) || 0}</span>
-            </button>
-            <button type="button" class="tweet-act-btn" data-open-tweet="${escapeHtml(t.id)}">
-              <span class="ms-icon">chat_bubble_outline</span>
-              <span>${Number(t.repliesCount) || 0}</span>
-            </button>
-            ${canPost ? `
-              <button type="button" class="tweet-act-btn" data-quote-tweet="${escapeHtml(t.id)}">
-                <span class="ms-icon">repeat</span>
-                <span>${Number(t.repostsCount) || 0}</span>
-              </button>` : `
-              <span class="tweet-act-btn" style="pointer-events:none;opacity:0.65;">
-                <span class="ms-icon">repeat</span>
-                <span>${Number(t.repostsCount) || 0}</span>
-              </span>`}
-            <button type="button" class="tweet-act-btn" data-save-tweet-quote="${escapeHtml(t.id)}" title="حفظ في اقتباساتي">
-              <span class="ms-icon">bookmark_add</span>
-            </button>
-            <button type="button" class="tweet-act-btn" data-share-link="${escapeHtml(`${getPublicDomain()}/?openType=tweet&openId=${encodeURIComponent(t.id)}`)}" title="مشاركة">
-              <span class="ms-icon">share</span>
-            </button>
-            <button type="button" class="tweet-act-btn" data-report-target="tweet" data-report-id="${escapeHtml(t.id)}" data-report-uid="${escapeHtml(t.uid || "")}" data-report-author="${escapeHtml(t.authorName || "")}" data-report-excerpt="${escapeHtml(String(t.text || "").slice(0, 120))}" title="إبلاغ">
-              <span class="ms-icon">flag</span>
-            </button>
-          </div>` : ""}
       </article>`;
   }
 
@@ -200,21 +208,96 @@ export function createTweetsSocialModule({
   }
 
   function renderPartnerTweetsHtml(partnerId) {
-    const list = state.tweets.filter((t) => !t.hidden && !t.hiddenByAutoMod && t.partnerId === partnerId).slice(0, 6);
-    return list.map((t) => buildTweetCardHtml(t, false)).join("");
+    return state.tweets
+      .filter((t) => !t.hidden && !t.hiddenByAutoMod && t.partnerId === partnerId)
+      .slice(0, 6)
+      .map((t) => buildTweetCardHtml(t, false))
+      .join("");
   }
 
   function renderAuthorTweetsHtml(authorName, authorId = "") {
     const key = normalizeNameKey(authorName);
-    const list = state.tweets.filter((t) =>
-      !t.hidden && !t.hiddenByAutoMod && ((authorId && t.authorId === authorId) || normalizeNameKey(t.authorName) === key)
-    ).slice(0, 6);
-    return list.map((t) => buildTweetCardHtml(t, false)).join("");
+    return state.tweets
+      .filter((t) => !t.hidden && !t.hiddenByAutoMod && ((authorId && t.authorId === authorId) || normalizeNameKey(t.authorName) === key))
+      .slice(0, 6)
+      .map((t) => buildTweetCardHtml(t, false))
+      .join("");
+  }
+
+  function renderBookTweetsHtml(bookId) {
+    return state.tweets
+      .filter((t) => !t.hidden && !t.hiddenByAutoMod && t.bookId === bookId)
+      .slice(0, 5)
+      .map((t) => buildTweetCardHtml(t, false))
+      .join("");
   }
 
   /* ==========================================================================
-     محرر التغريدات الأدبي + حفظ المسودة التلقائي
+     2. محرر التغريدات مع محرك البحث الذكي المصوّر لربط الكتاب
      ========================================================================== */
+
+  function renderSelectedBookChip() {
+    const chip = $("tc-book-selected-chip");
+    const hiddenInput = $("tc-book-id");
+    if (!chip || !hiddenInput) return;
+
+    if (!selectedAttachedBook) {
+      hiddenInput.value = "";
+      chip.innerHTML = "";
+      chip.classList.add("hidden");
+      return;
+    }
+
+    hiddenInput.value = selectedAttachedBook.id;
+    const pName = getPartnerById(selectedAttachedBook.partnerId)?.name || "";
+    chip.innerHTML = `
+      <div class="inline-actions" style="flex:1;min-width:0;gap:10px;">
+        ${selectedAttachedBook.coverUrl ? `<img src="${escapeHtml(selectedAttachedBook.coverUrl)}" style="width:36px;height:50px;border-radius:6px;object-fit:cover;" alt="">` : `<span class="ms-icon" style="color:var(--brand);">menu_book</span>`}
+        <div style="min-width:0;">
+          <strong class="safe-text" style="display:block;font-size:0.85rem;">${escapeHtml(selectedAttachedBook.title)}</strong>
+          <span class="field-hint">${escapeHtml(selectedAttachedBook.authorName || "")}${pName ? ` · ${escapeHtml(pName)}` : ""}</span>
+        </div>
+      </div>
+      <button type="button" id="btn-tc-clear-book" class="icon-btn icon-btn-sm" title="إزالة الكتاب"><span class="ms-icon">close</span></button>`;
+    chip.classList.remove("hidden");
+    $("btn-tc-clear-book")?.addEventListener("click", () => {
+      selectedAttachedBook = null;
+      renderSelectedBookChip();
+    });
+  }
+
+  function renderComposerBookSuggestions(rawQuery = "") {
+    const box = $("tc-book-search-results");
+    if (!box) return;
+    const q = String(rawQuery || "").trim();
+    const published = state.books.filter((b) => b.published !== false && b.trashed !== true);
+
+    if (!q) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+
+    const matches = smartFilterAndSort(published, q, (b) => `${b.title} ${b.authorName || ""} ${b.category || ""} ${getPartnerById(b.partnerId)?.name || ""}`).slice(0, 8);
+    if (!matches.length) {
+      box.innerHTML = `<p class="field-hint" style="padding:10px;text-align:center;">لا توجد كتب مطابقة لـ «${escapeHtml(q)}»</p>`;
+      box.classList.remove("hidden");
+      return;
+    }
+
+    box.innerHTML = matches.map((b) => {
+      const pName = getPartnerById(b.partnerId)?.name || "";
+      return `
+        <button type="button" class="smart-drop-item" data-tc-pick-book="${escapeHtml(b.id)}">
+          ${b.coverUrl ? `<img src="${escapeHtml(b.coverUrl)}" alt="">` : `<span class="ms-icon" style="color:var(--brand);width:34px;">menu_book</span>`}
+          <div style="flex:1;min-width:0;">
+            <strong class="safe-text" style="display:block;font-size:0.85rem;">${escapeHtml(b.title)}</strong>
+            <span class="field-hint">${escapeHtml(b.authorName || "مؤلف")}${pName ? ` · ${escapeHtml(pName)}` : ""}</span>
+          </div>
+        </button>`;
+    }).join("");
+    box.classList.remove("hidden");
+  }
 
   function updateCharCounter() {
     const ta = $("tc-textarea");
@@ -247,19 +330,12 @@ export function createTweetsSocialModule({
       preview.classList.add("hidden");
     }
 
-    // تعبئة قائمة الكتب للربط الاختياري
-    const sel = $("tc-book-select");
-    if (sel) {
-      const myPartnerId = state.userDoc?.linkedPartnerId || "";
-      const myAuthorKey = normalizeNameKey(state.userDoc?.linkedAuthorName || "");
-      const relevant = state.books.filter((b) =>
-        b.published !== false && (!myPartnerId && !myAuthorKey ? true : (b.partnerId === myPartnerId || normalizeNameKey(b.authorName) === myAuthorKey || state.isAdmin))
-      );
-      const list = relevant.length ? relevant : state.books.filter((b) => b.published !== false).slice(0, 40);
-      sel.innerHTML = `<option value="">بدون كتاب مرفق</option>` +
-        list.map((b) => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.title)} — ${escapeHtml(b.authorName || "")}</option>`).join("");
-      sel.value = quotePayload?.bookId || "";
-    }
+    selectedAttachedBook = quotePayload?.bookId
+      ? state.books.find((b) => b.id === quotePayload.bookId) || null
+      : null;
+    if ($("tc-book-search-input")) $("tc-book-search-input").value = "";
+    $("tc-book-search-results")?.classList.add("hidden");
+    renderSelectedBookChip();
 
     const ta = $("tc-textarea");
     if (ta) {
@@ -314,7 +390,7 @@ export function createTweetsSocialModule({
         authorAvatarUrl: partner?.logoUrl || "",
         badgeType,
         text,
-        bookId: $("tc-book-select")?.value || "",
+        bookId: $("tc-book-id")?.value || "",
         quoteType: activeQuotePayload?.quoteType || "",
         quoteId: activeQuotePayload?.quoteId || "",
         quoteText: activeQuotePayload?.quoteText || "",
@@ -337,6 +413,7 @@ export function createTweetsSocialModule({
       ta.value = "";
       localStorage.removeItem(DRAFT_KEY);
       activeQuotePayload = null;
+      selectedAttachedBook = null;
       closeAllModals();
       await reloadTweets?.();
       renderFeed();
@@ -345,7 +422,7 @@ export function createTweetsSocialModule({
   }
 
   /* ==========================================================================
-     تفاصيل التغريدة والردود + نظام الإبلاغ الفريد
+     3. تفاصيل التغريدة والردود ونظام البلاغات
      ========================================================================== */
 
   async function openTweetDetail(tweetId) {
@@ -415,7 +492,7 @@ export function createTweetsSocialModule({
             </div>
             <span class="field-hint">${formatRelativeTime(r.createdAt)}</span>
           </div>
-          <p style="margin:0 0 6px;font-size:0.87rem;line-height:1.65;white-space:pre-wrap;">${escapeHtml(r.text)}</p>
+          <p style="margin:0 0 6px;font-size:0.87rem;line-height:1.68;white-space:pre-wrap;">${escapeHtml(r.text)}</p>
           ${canRepostReply ? `
             <div class="inline-actions" style="justify-content:flex-end;">
               <button type="button" class="btn btn-ghost btn-xs" data-repost-reply-text="${escapeHtml(r.text)}" data-repost-reply-author="${escapeHtml(r.userName || "قارئ")}">
@@ -460,7 +537,6 @@ export function createTweetsSocialModule({
         createdAt: serverTimestamp()
       });
 
-      // زيادة عداد البلاغات وإخفاء التغريدة تلقائياً إذا بلغت الحد المحدد في لوحة التحكم
       if (targetType === "tweet" && targetId) {
         const t = state.tweets.find((x) => x.id === targetId);
         const threshold = Number(state.appSettings?.autoModThreshold) || 5;
@@ -489,6 +565,18 @@ export function createTweetsSocialModule({
       btn.addEventListener("click", () => insertFormatting(btn.dataset.fmt));
     });
     $("tc-textarea")?.addEventListener("input", updateCharCounter);
+
+    // البحث الذكي لربط الكتاب داخل محرر التغريدات
+    $("tc-book-search-input")?.addEventListener("input", (e) => renderComposerBookSuggestions(e.target.value));
+    $("tc-book-search-results")?.addEventListener("click", (e) => {
+      const item = e.target.closest("[data-tc-pick-book]");
+      if (!item) return;
+      selectedAttachedBook = state.books.find((b) => b.id === item.dataset.tcPickBook) || null;
+      if ($("tc-book-search-input")) $("tc-book-search-input").value = "";
+      $("tc-book-search-results")?.classList.add("hidden");
+      renderSelectedBookChip();
+    });
+
     $("form-tweet-composer")?.addEventListener("submit", submitTweetForm);
     $("form-report")?.addEventListener("submit", submitReportForm);
   }
@@ -540,6 +628,12 @@ export function createTweetsSocialModule({
       return true;
     }
 
+    if (el.dataset.cardTweetId) {
+      const t = state.tweets.find((x) => x.id === el.dataset.cardTweetId);
+      if (t) openQuoteCardModal({ text: t.text, bookTitle: t.authorName || "تغريدة في منصة ص", authorName: "تغريدة أدبية" });
+      return true;
+    }
+
     if (el.dataset.saveTweetQuote) {
       if (!requireAuth("سجّل دخولك لحفظ الاقتباسات في مكتبتك.")) return true;
       const t = state.tweets.find((x) => x.id === el.dataset.saveTweetQuote);
@@ -553,7 +647,7 @@ export function createTweetsSocialModule({
           createdAt: serverTimestamp()
         });
         state.highlights.unshift({ id: ref.id, profileId: state.activeProfileId, sourceTitle: `تغريدة — ${t.authorName}`, text: t.text, createdAt: Date.now() });
-        showToast("تم الحفظ في «اقتباساتي وإشاراتي»", "", "success", 2200);
+        showToast("تم الحفظ في «الاقتباسات والإشارات»", "", "success", 2200);
       });
       return true;
     }
@@ -574,6 +668,7 @@ export function createTweetsSocialModule({
     renderFeed,
     renderPartnerTweetsHtml,
     renderAuthorTweetsHtml,
+    renderBookTweetsHtml,
     openTweetComposer,
     openTweetDetail,
     openReportModal,
