@@ -1,331 +1,303 @@
-/* ==========================================================================
-   محرك التحميل الذكي القابل للاستئناف (saad-app/js/downloader.js) v3.0
-   - يدعم الاستئناف الجزئي عبر HTTP Range ويحفظ النسبة عند انقطاع الشبكة
-   - يعمل عبر إضافة أندرويد الأصلية (SaadDownloader) دون استنزاف RAM
-   - يكمل التحميل المتوقف تلقائياً عند عودة الاتصال بالإنترنت
-   ========================================================================== */
+/**
+ * منصة «ص» الجامعة — محرك التحميل التدريجي المستقر (js/downloader.js) v5.0
+ * - تحميل الكتب المحمية عبر saad-bridge (/read?bookId=...) بتذكرة الدخول وبث HTTP 206
+ * - تحميل حلقات البودكاست بمحاولة مباشرة ثم التراجع الآلي عبر الوكيل (/proxy) لتجاوز CORS
+ * - إعادة محاولة تلقائية للدفعات المتعثرة على الشبكات الضعيفة (3 محاولات لكل دفعة)
+ * - لا يعلّق أبداً على حالة «استئناف» عند 0%؛ إذا تعذّر البايت الأول يصفّر المهمة ويُظهر السبب بوضوح
+ */
 
-import { Vault, getNativePlugin, isNativeApp } from "./vault.js";
+import {
+  state,
+  SaadDB,
+  getBridgeUrl,
+  showToast
+} from "./core.js";
 
-const TASKS_LS_KEY = "saad_resumable_tasks_v3";
-
-function loadTasksMap() {
-  try {
-    return JSON.parse(localStorage.getItem(TASKS_LS_KEY) || "{}") || {};
-  } catch {
-    return {};
-  }
-}
-
-function saveTasksMap(map) {
-  try { localStorage.setItem(TASKS_LS_KEY, JSON.stringify(map)); } catch { /* ignore */ }
-}
-
-const listeners = new Set();
+const CHUNK_SIZE = 384 * 1024; // 384 KB لكل دفعة لتناسب أضعف شبكات الجوال
 const activeControllers = new Map();
-let tasks = loadTasksMap();
-let nativeListenerAttached = false;
+const jobProgressMap = new Map();
 
-// تحويل أي مهمة كانت قيد التحميل قبل إغلاق التطبيق إلى متوقفة مؤقتاً للحفاظ على نسبتها
-Object.values(tasks).forEach((t) => {
-  if (t.status === "downloading") t.status = "paused";
-});
-saveTasksMap(tasks);
-
-function notify(task) {
-  saveTasksMap(tasks);
-  listeners.forEach((fn) => {
-    try { fn(task, tasks); } catch { /* ignore */ }
-  });
+function emitProgress(jobId, status, percent, loaded = 0, total = 0, error = "") {
+  const payload = { jobId, status, percent, loaded, total, error };
+  jobProgressMap.set(jobId, payload);
+  window.dispatchEvent(new CustomEvent("saad-download-progress", { detail: payload }));
 }
 
-function attachNativeListener() {
-  if (nativeListenerAttached) return;
-  const plugin = getNativePlugin("SaadDownloader");
-  if (!isNativeApp() || !plugin?.addListener) return;
-  nativeListenerAttached = true;
-
-  plugin.addListener("downloadProgress", (ev) => {
-    const t = tasks[ev.id];
-    if (!t) return;
-    t.receivedBytes = Number(ev.receivedBytes) || t.receivedBytes || 0;
-    t.totalBytes = Number(ev.totalBytes) || t.totalBytes || 0;
-    t.percent = Number.isFinite(Number(ev.percent))
-      ? Math.min(100, Math.max(0, Math.round(Number(ev.percent))))
-      : (t.totalBytes > 0 ? Math.min(100, Math.round((t.receivedBytes / t.totalBytes) * 100)) : t.percent);
-    if (ev.status) t.status = ev.status;
-    if (ev.error) t.error = ev.error;
-    if (ev.status === "done") {
-      t.percent = 100;
-      t.completedAt = Date.now();
-      finalizeCompletedTask(t).catch(() => {});
+async function fetchWithRetry(url, options = {}, retries = 3) {
+  let lastErr;
+  for (let i = 0; i < retries; i++) {
+    try {
+      const res = await fetch(url, options);
+      if (res.ok || res.status === 206) return res;
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `رفض الخادم الطلب (رمز ${res.status})`);
+      }
+      lastErr = new Error(`استجابة غير متوقعة (${res.status})`);
+    } catch (err) {
+      if (err.name === "AbortError") throw err;
+      lastErr = err;
     }
-    notify(t);
-  });
-}
-
-async function finalizeCompletedTask(t) {
-  if (t.kind === "book") {
-    await Vault.putOffline({
-      id: t.meta.id,
-      format: t.meta.format || "pdf",
-      size: t.receivedBytes || t.totalBytes || 0,
-      relativePath: t.relativePath,
-      cachedAt: Date.now()
-    });
-  } else if (t.kind === "podcast") {
-    await Vault.putPodcast({
-      id: t.meta.id,
-      title: t.meta.title || "",
-      podcastTitle: t.meta.podcastTitle || "",
-      image: t.meta.image || "",
-      audioUrl: t.meta.audioUrl || t.url,
-      duration: t.meta.duration || "",
-      description: t.meta.description || "",
-      size: t.receivedBytes || t.totalBytes || 0,
-      relativePath: t.relativePath,
-      downloadedAt: Date.now()
-    });
+    await new Promise((r) => setTimeout(r, 700 * (i + 1)));
   }
+  throw lastErr || new Error("انقطع الاتصال أثناء التحميل.");
 }
 
-async function runWebFallbackDownload(t) {
-  const controller = new AbortController();
-  activeControllers.set(t.id, controller);
+async function downloadStreamOrChunked({ jobId, url, headers = {}, signal }) {
+  // فحص مبدئي (HEAD) لمعرفة الحجم ودعم التجزئة (Accept-Ranges)
+  let totalSize = 0;
+  let supportsRange = false;
+  let contentType = "application/octet-stream";
 
   try {
-    const existingChunks = (await Vault.getAllChunks().catch(() => []))
-      .filter((c) => c.taskId === t.id)
-      .sort((a, b) => a.idx - b.idx);
+    const head = await fetchWithRetry(url, { method: "HEAD", headers, signal }, 2);
+    totalSize = Number(head.headers.get("Content-Length")) || 0;
+    contentType = head.headers.get("Content-Type") || contentType;
+    supportsRange = (head.headers.get("Accept-Ranges") || "").toLowerCase().includes("bytes") && totalSize > CHUNK_SIZE;
+  } catch {
+    supportsRange = false;
+  }
 
-    let received = existingChunks.reduce((sum, c) => sum + (c.bytes?.byteLength || 0), 0);
-    let nextIdx = existingChunks.length;
+  // استرجاع أي دفعات سابقة ناجحة فقط (لن يوجد شيء إذا فشل البايت الأول سابقاً)
+  let saved = await SaadDB.get("download_chunks", jobId);
+  let chunks = Array.isArray(saved?.chunks) ? saved.chunks : [];
+  let loaded = Number(saved?.loaded) || 0;
 
-    const headers = { ...(t.headers || {}) };
-    if (received > 0) headers["Range"] = `bytes=${received}-`;
-
-    const res = await fetch(t.url, { headers, signal: controller.signal });
-    if (!res.ok && res.status !== 206) {
-      throw new Error(`تعذّر التحميل (رمز ${res.status})`);
+  // المسار الأول: التحميل التدريجي بدفعات Range 206 (الأفضل للشبكات المتذبذبة)
+  if (supportsRange && totalSize > 0) {
+    if (loaded >= totalSize) {
+      loaded = 0;
+      chunks = [];
     }
+    emitProgress(jobId, "downloading", Math.round((loaded / totalSize) * 100), loaded, totalSize);
 
-    // إذا رفض الخادم الاستئناف وأعاد الملف كاملاً (200)، نبدأ من الصفر بأمان
-    if (res.status === 200 && received > 0) {
-      for (const c of existingChunks) await Vault.deleteChunk(c.key);
-      received = 0;
-      nextIdx = 0;
-    }
+    while (loaded < totalSize) {
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      const end = Math.min(totalSize - 1, loaded + CHUNK_SIZE - 1);
+      const res = await fetchWithRetry(url, {
+        method: "GET",
+        headers: { ...headers, Range: `bytes=${loaded}-${end}` },
+        signal
+      }, 3);
 
-    const contentLen = Number(res.headers.get("Content-Length") || 0);
-    const total = res.status === 206 ? received + contentLen : contentLen;
-    t.totalBytes = total || t.totalBytes || 0;
-    t.status = "downloading";
-    t.error = "";
-    notify(t);
-
-    if (!res.body?.getReader) {
       const buf = await res.arrayBuffer();
-      await commitWebCompletedBuffer(t, buf);
-      return;
+      if (!buf.byteLength) break;
+
+      chunks.push(new Uint8Array(buf));
+      loaded += buf.byteLength;
+      contentType = res.headers.get("Content-Type") || contentType;
+
+      // حفظ التقدم للاستئناف الحقيقي فقط بعد نجاح استلام بيانات فعلية
+      await SaadDB.put("download_chunks", { key: jobId, chunks, loaded, total: totalSize, contentType });
+      emitProgress(jobId, "downloading", Math.min(99, Math.round((loaded / totalSize) * 100)), loaded, totalSize);
+
+      if (res.status === 200) break; // الخادم أعاد الملف كاملاً دفعة واحدة
     }
 
-    const reader = res.body.getReader();
-    let pending = [];
-    let pendingLen = 0;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      pending.push(value);
-      pendingLen += value.byteLength;
-      received += value.byteLength;
-
-      // تفريغ كل 256 كيلوبايت إلى IndexedDB لحفظ التقدم وتقليل استهلاك RAM
-      if (pendingLen >= 262144) {
-        const merged = mergeUint8Arrays(pending, pendingLen);
-        await Vault.putChunk({ key: `${t.id}_${nextIdx}`, taskId: t.id, idx: nextIdx++, bytes: merged });
-        pending = [];
-        pendingLen = 0;
-      }
-
-      t.receivedBytes = received;
-      if (t.totalBytes > 0) {
-        t.percent = Math.min(99, Math.round((received / t.totalBytes) * 100));
-      }
-      notify(t);
-    }
-
-    if (pendingLen > 0) {
-      const merged = mergeUint8Arrays(pending, pendingLen);
-      await Vault.putChunk({ key: `${t.id}_${nextIdx}`, taskId: t.id, idx: nextIdx++, bytes: merged });
-    }
-
-    const allParts = (await Vault.getAllChunks())
-      .filter((c) => c.taskId === t.id)
-      .sort((a, b) => a.idx - b.idx);
-    const fullBytes = mergeUint8Arrays(allParts.map((c) => c.bytes), received);
-    for (const c of allParts) await Vault.deleteChunk(c.key);
-
-    await commitWebCompletedBuffer(t, fullBytes.buffer);
-  } catch (err) {
-    if (err.name === "AbortError") {
-      t.status = "paused";
-    } else {
-      t.status = "paused";
-      t.error = navigator.onLine ? err.message : "بانتظار عودة الشبكة";
-    }
-    notify(t);
-  } finally {
-    activeControllers.delete(t.id);
+    await SaadDB.del("download_chunks", jobId);
+    return new Blob(chunks, { type: contentType });
   }
-}
 
-async function commitWebCompletedBuffer(t, buffer) {
-  if (t.kind === "book") {
-    await Vault.putOffline({
-      id: t.meta.id,
-      format: t.meta.format || "pdf",
-      size: buffer.byteLength,
-      cachedAt: Date.now(),
-      buffer
-    });
-  } else if (t.kind === "podcast") {
-    await Vault.putPodcast({
-      id: t.meta.id,
-      title: t.meta.title || "",
-      podcastTitle: t.meta.podcastTitle || "",
-      image: t.meta.image || "",
-      audioUrl: t.meta.audioUrl || t.url,
-      duration: t.meta.duration || "",
-      description: t.meta.description || "",
-      size: buffer.byteLength,
-      downloadedAt: Date.now(),
-      blob: new Blob([buffer], { type: "audio/mpeg" })
-    });
+  // المسار الثاني: التحميل المتدفق المباشر (Stream Reader) إذا لم يدعم الخادم Range
+  emitProgress(jobId, "downloading", 2, 0, totalSize);
+  const res = await fetchWithRetry(url, { method: "GET", headers, signal }, 3);
+  contentType = res.headers.get("Content-Type") || contentType;
+  totalSize = Number(res.headers.get("Content-Length")) || totalSize;
+
+  if (!res.body?.getReader) {
+    const blob = await res.blob();
+    return blob;
   }
-  t.receivedBytes = buffer.byteLength;
-  t.totalBytes = buffer.byteLength;
-  t.percent = 100;
-  t.status = "done";
-  t.completedAt = Date.now();
-  notify(t);
-}
 
-function mergeUint8Arrays(arrays, totalLen) {
-  const out = new Uint8Array(totalLen);
-  let offset = 0;
-  for (const a of arrays) {
-    out.set(a, offset);
-    offset += a.byteLength;
-  }
-  return out;
-}
+  const reader = res.body.getReader();
+  const streamChunks = [];
+  let streamLoaded = 0;
 
-// استئناف المهام المتوقفة بسبب انقطاع الشبكة فور عودة الإنترنت
-window.addEventListener("online", () => {
-  Object.values(tasks).forEach((t) => {
-    if (t.status === "paused" && t.autoResume !== false && t.percent < 100) {
-      SaadDownloader.startOrResume(t);
+  while (true) {
+    if (signal.aborted) {
+      reader.cancel().catch(() => {});
+      throw new DOMException("Aborted", "AbortError");
     }
-  });
-});
+    const { done, value } = await reader.read();
+    if (done) break;
+    streamChunks.push(value);
+    streamLoaded += value.byteLength;
+    const pct = totalSize > 0 ? Math.min(99, Math.round((streamLoaded / totalSize) * 100)) : Math.min(90, Math.round(streamLoaded / 120000));
+    emitProgress(jobId, "downloading", pct, streamLoaded, totalSize);
+  }
+
+  return new Blob(streamChunks, { type: contentType });
+}
 
 export const SaadDownloader = {
-  init() {
-    attachNativeListener();
+  getStatus(jobId) {
+    return jobProgressMap.get(jobId) || null;
   },
 
-  subscribe(fn) {
-    listeners.add(fn);
-    return () => listeners.delete(fn);
+  pause(jobId) {
+    const ctrl = activeControllers.get(jobId);
+    if (ctrl) {
+      ctrl.abort();
+      activeControllers.delete(jobId);
+    }
   },
 
-  getTask(id) {
-    return tasks[id] || null;
+  async refreshOfflineIndex() {
+    try {
+      const [books, eps, locals] = await Promise.all([
+        SaadDB.getAll("offline_books"),
+        SaadDB.getAll("offline_episodes"),
+        SaadDB.getAll("local_books")
+      ]);
+      state.offlineBookIds = new Set(books.map((b) => b.id));
+      state.offlineEpisodeIds = new Set(eps.map((e) => e.id));
+      state.localBooks = locals.map(({ blob, ...meta }) => ({ ...meta, isLocal: true }));
+    } catch { /* ignore */ }
   },
 
-  getAllTasks() {
-    return { ...tasks };
-  },
+  /** تحميل كتاب محمي إلى الذاكرة الأوفلاين (IndexedDB) */
+  async downloadBook(book) {
+    const jobId = `book_${book.id}`;
+    if (activeControllers.has(jobId)) return;
 
-  async startOrResume({ id, url, kind, relativePath, headers = {}, meta = {} }) {
-    attachNativeListener();
-    const existing = tasks[id];
-    const t = existing ? { ...existing, url, headers, meta: { ...existing.meta, ...meta } } : {
-      id,
-      url,
-      kind,
-      relativePath,
-      headers,
-      meta,
-      receivedBytes: 0,
-      totalBytes: 0,
-      percent: 0,
-      status: "downloading",
-      autoResume: true,
-      error: ""
-    };
+    const ctrl = new AbortController();
+    activeControllers.set(jobId, ctrl);
+    emitProgress(jobId, "downloading", 1);
 
-    t.status = "downloading";
-    t.autoResume = true;
-    t.error = "";
-    tasks[id] = t;
-    notify(t);
-
-    const nativePlugin = getNativePlugin("SaadDownloader");
-    if (isNativeApp() && nativePlugin?.start) {
-      try {
-        await nativePlugin.start({
-          id: t.id,
-          url: t.url,
-          relativePath: t.relativePath,
-          headers: t.headers || {}
-        });
-      } catch (err) {
-        t.status = "paused";
-        t.error = err.message || "تعذّر بدء التحميل";
-        notify(t);
+    try {
+      const headers = {};
+      if (state.user) {
+        const token = await state.user.getIdToken();
+        headers.Authorization = `Bearer ${token}`;
       }
-    } else {
-      runWebFallbackDownload(t);
+      const url = `${getBridgeUrl()}/read?bookId=${encodeURIComponent(book.id)}`;
+      const blob = await downloadStreamOrChunked({ jobId, url, headers, signal: ctrl.signal });
+
+      // التحقق من أن الناتج ليس رسالة خطأ نصية أو صفحة HTML
+      if (blob.size < 1024 || (blob.type && blob.type.includes("text/html"))) {
+        throw new Error("ملف الكتاب غير مكتمل أو غير متاح للتحميل حالياً.");
+      }
+
+      await SaadDB.put("offline_books", {
+        id: book.id,
+        title: book.title,
+        authorName: book.authorName || "",
+        coverUrl: book.coverUrl || "",
+        format: book.format || "pdf",
+        partnerId: book.partnerId || "",
+        size: blob.size,
+        savedAt: Date.now(),
+        blob
+      });
+      state.offlineBookIds.add(book.id);
+      emitProgress(jobId, "done", 100, blob.size, blob.size);
+      showToast("تم حفظ الكتاب أوفلاين", `يمكنك قراءة «${book.title}» الآن بدون إنترنت.`, "success");
+      return true;
+    } catch (err) {
+      if (err.name === "AbortError") {
+        const partial = await SaadDB.get("download_chunks", jobId);
+        if (partial && partial.loaded > 0) {
+          emitProgress(jobId, "paused", Math.round((partial.loaded / Math.max(1, partial.total)) * 100), partial.loaded, partial.total);
+        } else {
+          await SaadDB.del("download_chunks", jobId).catch(() => {});
+          emitProgress(jobId, "idle", 0);
+        }
+        return false;
+      }
+      // عند فشل التحميل عند 0% ننظف الحالة تماماً لمنع ظهور «استئناف» عالقة
+      const partial = await SaadDB.get("download_chunks", jobId);
+      if (!partial || !partial.loaded) {
+        await SaadDB.del("download_chunks", jobId).catch(() => {});
+        emitProgress(jobId, "idle", 0, 0, 0, err.message);
+      } else {
+        emitProgress(jobId, "paused", Math.round((partial.loaded / Math.max(1, partial.total)) * 100), partial.loaded, partial.total, err.message);
+      }
+      showToast("تعذّر تحميل الكتاب", err.message, "error", 4500);
+      return false;
+    } finally {
+      activeControllers.delete(jobId);
     }
-    return t;
   },
 
-  async pause(id) {
-    const t = tasks[id];
-    if (!t) return;
-    t.autoResume = false;
-    t.status = "paused";
-    const nativePlugin = getNativePlugin("SaadDownloader");
-    if (isNativeApp() && nativePlugin?.pause) {
-      await nativePlugin.pause({ id }).catch(() => {});
-    } else {
-      activeControllers.get(id)?.abort();
+  /** تحميل حلقة بودكاست أوفلاين (مع تمرير تلقائي عبر /proxy لتجاوز CORS) */
+  async downloadEpisode(ep) {
+    const jobId = `ep_${ep.id}`;
+    if (activeControllers.has(jobId)) return;
+
+    const ctrl = new AbortController();
+    activeControllers.set(jobId, ctrl);
+    emitProgress(jobId, "downloading", 1);
+
+    try {
+      let blob = null;
+      const proxiedUrl = `${getBridgeUrl()}/proxy?url=${encodeURIComponent(ep.audioUrl)}`;
+
+      // نمرّر التحميل مباشرة عبر وكيل الجسر المضمون ضد CORS والداعم لـ Range 206
+      try {
+        blob = await downloadStreamOrChunked({ jobId, url: proxiedUrl, signal: ctrl.signal });
+      } catch (proxyErr) {
+        if (proxyErr.name === "AbortError") throw proxyErr;
+        // محاولة احتياطية مباشرة من رابط الحلقة
+        blob = await downloadStreamOrChunked({ jobId, url: ep.audioUrl, signal: ctrl.signal });
+      }
+
+      if (!blob || blob.size < 2048) {
+        throw new Error("ملف الحلقة الصوتي غير متاح حالياً.");
+      }
+
+      await SaadDB.put("offline_episodes", {
+        id: ep.id,
+        title: ep.title,
+        showTitle: ep.showTitle || "",
+        showId: ep.showId || "",
+        feedUrl: ep.feedUrl || "",
+        artwork: ep.artwork || "",
+        audioUrl: ep.audioUrl,
+        duration: ep.duration || 0,
+        size: blob.size,
+        savedAt: Date.now(),
+        blob
+      });
+      state.offlineEpisodeIds.add(ep.id);
+      emitProgress(jobId, "done", 100, blob.size, blob.size);
+      showToast("تم تنزيل الحلقة", `«${ep.title}» جاهزة للاستماع بدون إنترنت.`, "success");
+      return true;
+    } catch (err) {
+      if (err.name === "AbortError") {
+        const partial = await SaadDB.get("download_chunks", jobId);
+        if (partial && partial.loaded > 0) {
+          emitProgress(jobId, "paused", Math.round((partial.loaded / Math.max(1, partial.total)) * 100), partial.loaded, partial.total);
+        } else {
+          await SaadDB.del("download_chunks", jobId).catch(() => {});
+          emitProgress(jobId, "idle", 0);
+        }
+        return false;
+      }
+      const partial = await SaadDB.get("download_chunks", jobId);
+      if (!partial || !partial.loaded) {
+        await SaadDB.del("download_chunks", jobId).catch(() => {});
+        emitProgress(jobId, "idle", 0, 0, 0, err.message);
+      } else {
+        emitProgress(jobId, "paused", Math.round((partial.loaded / Math.max(1, partial.total)) * 100), partial.loaded, partial.total, err.message);
+      }
+      showToast("تعذّر تنزيل الحلقة", err.message, "error", 4500);
+      return false;
+    } finally {
+      activeControllers.delete(jobId);
     }
-    notify(t);
   },
 
-  async cancel(id) {
-    const t = tasks[id];
-    if (!t) return;
-    const nativePlugin = getNativePlugin("SaadDownloader");
-    if (isNativeApp() && nativePlugin?.cancel) {
-      await nativePlugin.cancel({ id, relativePath: t.relativePath }).catch(() => {});
-    } else {
-      activeControllers.get(id)?.abort();
-      const chunks = (await Vault.getAllChunks().catch(() => [])).filter((c) => c.taskId === id);
-      for (const c of chunks) await Vault.deleteChunk(c.key);
-    }
-    delete tasks[id];
-    saveTasksMap(tasks);
-    listeners.forEach((fn) => { try { fn({ id, status: "cancelled" }, tasks); } catch { /* ignore */ } });
+  async removeOfflineBook(bookId) {
+    await SaadDB.del("offline_books", bookId);
+    await SaadDB.del("download_chunks", `book_${bookId}`).catch(() => {});
+    state.offlineBookIds.delete(bookId);
+    emitProgress(`book_${bookId}`, "idle", 0);
   },
 
-  clearDoneTask(id) {
-    if (tasks[id]?.status === "done") {
-      delete tasks[id];
-      saveTasksMap(tasks);
-    }
+  async removeOfflineEpisode(epId) {
+    await SaadDB.del("offline_episodes", epId);
+    await SaadDB.del("download_chunks", `ep_${epId}`).catch(() => {});
+    state.offlineEpisodeIds.delete(epId);
+    emitProgress(`ep_${epId}`, "idle", 0);
   }
 };
