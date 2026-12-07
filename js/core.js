@@ -1,9 +1,9 @@
 /**
- * منصة «ص» الجامعة (saad-app) — النواة المشتركة (js/core.js) v5.0
- * - تحميل Firebase بمرونة (حزمة محلية للأندرويد بدون إنترنت + CDN للويب)
- * - الحالة المركزية الموحّدة ومكتبة الرسومات المتجهة (SVG Avatars)
- * - شارات التوثيق الملوّنة وبطاقة التحقق من الأصالة
- * - معالج نصوص التغريدات الآمن (صفر XSS) + قفل منع التكرار + IndexedDB
+ * منصة «ص» الجامعة (saad-app) — النواة المشتركة v5.1 (js/core.js)
+ * - تحميل Firebase بمرونة (الحزمة المحلية للأندرويد أوفلاين + CDN للويب)
+ * - محرك البحث الذكي العربي الموحّد (Smart Fuzzy Search)
+ * - شارات التوثيق الدائرية السليمة (span بلا تداخل أزرار) + مولّد بطاقة الاقتباس PNG
+ * - تتبع سلسلة أيام القراءة وهدف القراءة اليومي + IndexedDB
  */
 
 let fb;
@@ -65,8 +65,8 @@ export const FIREBASE_CONFIG = {
 export const PRIMARY_FOUNDER = "rawialshamal@gmail.com";
 export const DEFAULT_BRIDGE_URL = "https://saad-bridge.a1hmedrashad.workers.dev";
 export const DEFAULT_PUBLIC_DOMAIN = "https://a1hmedrashad.github.io/saad-app";
-export const APP_VERSION_NAME = "5.0.0";
-export const APP_VERSION_CODE = 5;
+export const APP_VERSION_NAME = "5.1.0";
+export const APP_VERSION_CODE = 6;
 
 const fbApp = initializeApp(FIREBASE_CONFIG);
 export const auth = getAuth(fbApp);
@@ -77,7 +77,7 @@ export const BADGE_INFO = {
     label: "دار نشر / مؤسسة موثّقة",
     cls: "seal-gold",
     color: "#c98a1c",
-    desc: "حساب رسمي موثّق لدار نشر أو مؤسسة ثقافية/تعليمية معتمدة لدى منصة ص."
+    desc: "حساب رسمي موثّق لدار نشر أو مؤسسة ثقافية أو تعليمية معتمدة لدى منصة ص."
   },
   blue: {
     label: "مؤلف موثّق",
@@ -100,8 +100,32 @@ export const BADGE_INFO = {
 };
 
 /* ==========================================================================
-   1. الحالة المركزية للتطبيق
+   1. الحالة المركزية وتفضيلات المستخدم
    ========================================================================== */
+
+export function loadLocalPrefs() {
+  const defaults = {
+    viewMode: "shelf", // shelf | grid | list
+    offlineOnlyMode: false,
+    showPodcastsNav: true,
+    showLibraryNav: true,
+    showProfileGateOnStart: true,
+    biometricLock: false,
+    dailyGoalMinutes: 20,
+    continueLimit: 5,
+    readerAutoHideSec: 8
+  };
+  try {
+    return { ...defaults, ...JSON.parse(localStorage.getItem("saad_user_prefs_v5") || "{}") };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveLocalPrefs(patch = {}) {
+  state.prefs = { ...state.prefs, ...patch };
+  localStorage.setItem("saad_user_prefs_v5", JSON.stringify(state.prefs));
+}
 
 export const state = {
   user: null,
@@ -109,6 +133,7 @@ export const state = {
   isAdmin: false,
   isNative: false,
   appSettings: {},
+  prefs: loadLocalPrefs(),
   partners: [],
   books: [],
   authors: [],
@@ -125,7 +150,6 @@ export const state = {
   podcastProgress: {},
   readingProgress: {},
   highlights: [],
-  bookmarks: [],
   localBooks: [],
   offlineBookIds: new Set(),
   offlineEpisodeIds: new Set(),
@@ -186,8 +210,74 @@ export function normalizeNameKey(name) {
     .replace(/[أإآٱ]/g, "ا")
     .replace(/ة/g, "ه")
     .replace(/ى/g, "ي")
-    .replace(/\s+/g, " ");
+    .replace(/ؤ/g, "و")
+    .replace(/ئ/g, "ي")
+    .replace(/[^\u0600-\u06FFa-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
+
+/* ==========================================================================
+   2. محرك البحث الذكي الموحد (Smart Fuzzy Arabic Search)
+   ========================================================================== */
+
+function isSubsequence(needle, haystack) {
+  let i = 0;
+  for (let j = 0; j < haystack.length && i < needle.length; j++) {
+    if (needle[i] === haystack[j]) i++;
+  }
+  return i === needle.length;
+}
+
+export function smartMatchScore(targetText, rawQuery) {
+  const q = normalizeNameKey(rawQuery);
+  if (!q) return 1;
+  const hay = normalizeNameKey(targetText);
+  if (!hay) return 0;
+
+  if (hay === q) return 120;
+  if (hay.startsWith(q)) return 95;
+  if (hay.includes(q)) return 75;
+
+  const qTokens = q.split(" ").filter(Boolean);
+  const hayTokens = hay.split(" ").filter(Boolean);
+  let score = 0;
+  let matchedCount = 0;
+
+  for (const qt of qTokens) {
+    if (hayTokens.some((ht) => ht === qt)) {
+      score += 34;
+      matchedCount++;
+    } else if (hayTokens.some((ht) => ht.startsWith(qt))) {
+      score += 24;
+      matchedCount++;
+    } else if (hay.includes(qt)) {
+      score += 18;
+      matchedCount++;
+    } else if (qt.length >= 3 && hayTokens.some((ht) => isSubsequence(qt, ht))) {
+      score += 10;
+      matchedCount++;
+    }
+  }
+
+  if (matchedCount === 0) return 0;
+  if (matchedCount === qTokens.length) score += 20;
+  return score;
+}
+
+export function smartFilterAndSort(items, rawQuery, textExtractor) {
+  const q = normalizeNameKey(rawQuery);
+  if (!q) return items;
+  return items
+    .map((item) => ({ item, score: smartMatchScore(textExtractor(item), q) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map((x) => x.item);
+}
+
+/* ==========================================================================
+   3. التواريخ، الوصول، وإحصائيات القراءة اليومية وسلسلة الأيام
+   ========================================================================== */
 
 export function toMs(val) {
   if (!val) return 0;
@@ -227,7 +317,7 @@ export function formatBytes(bytes) {
   const n = Number(bytes) || 0;
   if (n < 1024) return `${n} B`;
   if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1048576).toFixed(1)} MB`;
+  return `${(n / 1048576).toFixed(2)} MB`;
 }
 
 export function getPartnerById(id) {
@@ -242,7 +332,14 @@ export function getAuthorByName(name) {
 
 export function getActiveProfile() {
   const found = state.profiles.find((p) => p.id === state.activeProfileId);
-  return found || state.profiles[0] || { id: "main", name: state.user?.displayName || "قارئ ص", avatarId: "male_1", interests: [], isMain: true };
+  return found || state.profiles[0] || {
+    id: "main",
+    name: state.user?.displayName || "قارئ ص",
+    avatarId: "male_1",
+    interests: [],
+    isMain: true,
+    isKids: false
+  };
 }
 
 export function hasBookAccess(book) {
@@ -265,14 +362,49 @@ export function hasBookAccess(book) {
   });
 }
 
+function getTodayKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+export function getReadingStats() {
+  const key = `saad_rstats_${state.activeProfileId}`;
+  const today = getTodayKey();
+  let data = { streak: 0, lastDate: "", todayMinutes: 0, lastDayKey: today };
+  try {
+    data = { ...data, ...JSON.parse(localStorage.getItem(key) || "{}") };
+  } catch { /* ignore */ }
+  if (data.lastDayKey !== today) {
+    data.todayMinutes = 0;
+    data.lastDayKey = today;
+  }
+  return data;
+}
+
+export function recordReadingActivity(addMinutes = 1) {
+  const key = `saad_rstats_${state.activeProfileId}`;
+  const today = getTodayKey();
+  const data = getReadingStats();
+  data.todayMinutes = Math.round((data.todayMinutes + addMinutes) * 10) / 10;
+  if (data.lastDate !== today) {
+    const yesterday = new Date(Date.now() - 86400000);
+    const yKey = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, "0")}-${String(yesterday.getDate()).padStart(2, "0")}`;
+    data.streak = data.lastDate === yKey ? (data.streak || 0) + 1 : 1;
+    data.lastDate = today;
+  }
+  data.lastDayKey = today;
+  localStorage.setItem(key, JSON.stringify(data));
+  return data;
+}
+
 /* ==========================================================================
-   2. شارات التوثيق الملوّنة والتحقق من الأصالة
+   4. شارات التوثيق السليمة (span بلا تداخل أزرار) + معالج التغريدات
    ========================================================================== */
 
 export function renderSealHtml(badgeType, verifiedAt = "") {
   const meta = BADGE_INFO[badgeType];
   if (!meta) return "";
-  return `<button type="button" class="seal-badge ${meta.cls}" data-seal-type="${escapeHtml(badgeType)}" data-seal-date="${escapeHtml(verifiedAt)}" title="${escapeHtml(meta.label)}"><span class="ms-icon">verified</span></button>`;
+  return `<span class="seal-badge ${meta.cls}" role="button" tabindex="0" data-seal-type="${escapeHtml(badgeType)}" data-seal-date="${escapeHtml(verifiedAt)}" title="${escapeHtml(meta.label)}"><span class="ms-icon">verified</span></span>`;
 }
 
 export function openSealInfoModal(badgeType, verifiedAt = "") {
@@ -284,10 +416,6 @@ export function openSealInfoModal(badgeType, verifiedAt = "") {
   openModal("modal-seal-info");
 }
 
-/* ==========================================================================
-   3. معالج نصوص التغريدات الآمن (صفر XSS)
-   ========================================================================== */
-
 export function formatSafeTweetHtml(rawText) {
   const lines = String(rawText || "").split(/\r?\n/);
   const out = [];
@@ -297,47 +425,122 @@ export function formatSafeTweetHtml(rawText) {
       out.push("<hr>");
       continue;
     }
-    let line = escapeHtml(rawLine)
+    const line = escapeHtml(rawLine)
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
       .replace(/_([^_]+)_/g, "<em>$1</em>");
 
-    if (trimmed.startsWith("## ")) {
-      out.push(`<h4>${line.replace(/^##\s*/, "")}</h4>`);
-    } else if (trimmed.startsWith("> ")) {
-      out.push(`<blockquote>${line.replace(/^&gt;\s*/, "")}</blockquote>`);
-    } else if (trimmed === "") {
-      out.push("<br>");
-    } else {
-      out.push(`<p style="margin:0 0 6px;">${line}</p>`);
-    }
+    if (trimmed.startsWith("## ")) out.push(`<h4>${line.replace(/^##\s*/, "")}</h4>`);
+    else if (trimmed.startsWith("> ")) out.push(`<blockquote>${line.replace(/^&gt;\s*/, "")}</blockquote>`);
+    else if (trimmed === "") out.push("<br>");
+    else out.push(`<p style="margin:0 0 6px;">${line}</p>`);
   }
   return out.join("");
 }
 
 /* ==========================================================================
-   4. مكتبة الرسومات المتجهة (SVG Avatars — ذكور / إناث / حيوانات / طبيعة)
+   5. مولّد بطاقة الاقتباس الفنية (PNG للمشاركة)
+   ========================================================================== */
+
+let quoteCardState = { text: "", bookTitle: "", authorName: "", style: "royal" };
+
+function wrapCanvasText(ctx, text, maxWidth) {
+  const words = String(text || "").split(/\s+/);
+  const lines = [];
+  let cur = "";
+  for (const w of words) {
+    const test = cur ? `${cur} ${w}` : w;
+    if (ctx.measureText(test).width > maxWidth && cur) {
+      lines.push(cur);
+      cur = w;
+    } else {
+      cur = test;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines.slice(0, 9);
+}
+
+export function drawQuoteCardCanvas() {
+  const canvas = $("quote-card-canvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width;
+  const H = canvas.height;
+  const themes = {
+    royal: { bg1: "#162c49", bg2: "#244774", text: "#ffffff", accent: "#e5ae53", sub: "#cbd5e1" },
+    ivory: { bg1: "#f7f2e8", bg2: "#e8dcc8", text: "#1c2430", accent: "#b67b26", sub: "#525f70" },
+    obsidian: { bg1: "#0d1118", bg2: "#1b2434", text: "#f8fafc", accent: "#dfa343", sub: "#94a3b8" }
+  };
+  const t = themes[quoteCardState.style] || themes.royal;
+
+  const grad = ctx.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0, t.bg1);
+  grad.addColorStop(1, t.bg2);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // إطار داخلي فاخر
+  ctx.strokeStyle = t.accent;
+  ctx.globalAlpha = 0.45;
+  ctx.lineWidth = 4;
+  ctx.strokeRect(48, 48, W - 96, H - 96);
+  ctx.globalAlpha = 1;
+
+  // علامة اقتباس علوية
+  ctx.fillStyle = t.accent;
+  ctx.font = "bold 96px Georgia, serif";
+  ctx.textAlign = "right";
+  ctx.fillText("«", W - 95, 170);
+
+  // نص الاقتباس
+  ctx.direction = "rtl";
+  ctx.fillStyle = t.text;
+  ctx.textAlign = "center";
+  ctx.font = "600 42px 'Amiri', 'Tajawal', serif";
+  const lines = wrapCanvasText(ctx, quoteCardState.text, W - 190);
+  const startY = Math.max(250, (H - lines.length * 64) / 2);
+  lines.forEach((line, i) => ctx.fillText(line, W / 2, startY + i * 64));
+
+  // فاصل ذهبي + المصدر وتوقيع منصة ص
+  ctx.fillStyle = t.accent;
+  ctx.fillRect(W / 2 - 50, H - 205, 100, 4);
+
+  ctx.fillStyle = t.text;
+  ctx.font = "700 30px 'Tajawal', sans-serif";
+  ctx.fillText(quoteCardState.bookTitle || "اقتباس من منصة ص", W / 2, H - 148);
+
+  ctx.fillStyle = t.sub;
+  ctx.font = "500 24px 'Tajawal', sans-serif";
+  ctx.fillText(quoteCardState.authorName ? `${quoteCardState.authorName}  ·  منصة ص` : "منصة ص للقراءة الرقمية", W / 2, H - 102);
+}
+
+export function openQuoteCardModal({ text, bookTitle = "", authorName = "" }) {
+  quoteCardState = { text, bookTitle, authorName, style: "royal" };
+  $$("#quote-card-style-pills [data-qc-style]").forEach((b) => b.classList.toggle("active", b.dataset.qcStyle === "royal"));
+  drawQuoteCardCanvas();
+  openModal("modal-quote-card");
+}
+
+/* ==========================================================================
+   6. مكتبة الرسومات المتجهة (SVG Avatars)
    ========================================================================== */
 
 export const AVATAR_LIBRARY = [
-  // ذكور
-  { id: "male_1", cat: "male", bg: "#dbeafe", accent: "#1e3a5f", skin: "#f3c9a6", hair: "#1f2937", shirt: "#1e3a5f", style: "classic" },
-  { id: "male_2", cat: "male", bg: "#fef3c7", accent: "#b45309", skin: "#e0ac82", hair: "#27272a", shirt: "#9a3412", style: "ghutra" },
-  { id: "male_3", cat: "male", bg: "#dcfce7", accent: "#166534", skin: "#f6d5b8", hair: "#3f2e21", shirt: "#15803d", style: "glasses" },
-  { id: "male_4", cat: "male", bg: "#e0e7ff", accent: "#3730a3", skin: "#c9926b", hair: "#111827", shirt: "#4338ca", style: "beard" },
-  { id: "male_5", cat: "male", bg: "#f1f5f9", accent: "#334155", skin: "#f0c4a0", hair: "#64748b", shirt: "#334155", style: "elder" },
-  // إناث
-  { id: "female_1", cat: "female", bg: "#fce7f3", accent: "#9d174d", skin: "#f7d5bc", scarf: "#be185d", shirt: "#9d174d", style: "hijab" },
-  { id: "female_2", cat: "female", bg: "#ede9fe", accent: "#6d28d9", skin: "#ecc3a1", scarf: "#7c3aed", shirt: "#5b21b6", style: "hijab" },
-  { id: "female_3", cat: "female", bg: "#ffedd5", accent: "#c2410c", skin: "#f6d1b3", hair: "#3b2216", shirt: "#ea580c", style: "hair" },
-  { id: "female_4", cat: "female", bg: "#ccfbf1", accent: "#0f766e", skin: "#e2b28b", scarf: "#0d9488", shirt: "#115e59", style: "hijab_glasses" },
-  { id: "female_5", cat: "female", bg: "#fef9c3", accent: "#a16207", skin: "#f8dac0", hair: "#4a2e1b", shirt: "#ca8a04", style: "hair" },
-  // حيوانات وطيور
+  { id: "male_1", cat: "male", bg: "#dbeafe", skin: "#f3c9a6", hair: "#1f2937", shirt: "#1e3a5f", style: "classic" },
+  { id: "male_2", cat: "male", bg: "#fef3c7", skin: "#e0ac82", hair: "#27272a", shirt: "#9a3412", style: "ghutra" },
+  { id: "male_3", cat: "male", bg: "#dcfce7", skin: "#f6d5b8", hair: "#3f2e21", shirt: "#15803d", style: "glasses" },
+  { id: "male_4", cat: "male", bg: "#e0e7ff", skin: "#c9926b", hair: "#111827", shirt: "#4338ca", style: "beard" },
+  { id: "male_5", cat: "male", bg: "#f1f5f9", skin: "#f0c4a0", hair: "#64748b", shirt: "#334155", style: "elder" },
+  { id: "female_1", cat: "female", bg: "#fce7f3", skin: "#f7d5bc", scarf: "#be185d", shirt: "#9d174d", style: "hijab" },
+  { id: "female_2", cat: "female", bg: "#ede9fe", skin: "#ecc3a1", scarf: "#7c3aed", shirt: "#5b21b6", style: "hijab" },
+  { id: "female_3", cat: "female", bg: "#ffedd5", skin: "#f6d1b3", hair: "#3b2216", shirt: "#ea580c", style: "hair" },
+  { id: "female_4", cat: "female", bg: "#ccfbf1", skin: "#e2b28b", scarf: "#0d9488", shirt: "#115e59", style: "hijab_glasses" },
+  { id: "female_5", cat: "female", bg: "#fef9c3", skin: "#f8dac0", hair: "#4a2e1b", shirt: "#ca8a04", style: "hair" },
   { id: "animal_falcon", cat: "animal", bg: "#fef3c7", kind: "falcon" },
   { id: "animal_owl", cat: "animal", bg: "#e0e7ff", kind: "owl" },
   { id: "animal_cat", cat: "animal", bg: "#ffedd5", kind: "cat" },
   { id: "animal_deer", cat: "animal", bg: "#dcfce7", kind: "deer" },
   { id: "animal_horse", cat: "animal", bg: "#f3e8ff", kind: "horse" },
-  // طبيعة وأشجار
   { id: "nature_palm", cat: "nature", bg: "#fef3c7", kind: "palm" },
   { id: "nature_mountain", cat: "nature", bg: "#dbeafe", kind: "mountain" },
   { id: "nature_moon", cat: "nature", bg: "#1e293b", kind: "moon" },
@@ -348,7 +551,6 @@ export const AVATAR_LIBRARY = [
 export function renderAvatarSvg(avatarId = "male_1") {
   const item = AVATAR_LIBRARY.find((a) => a.id === avatarId) || AVATAR_LIBRARY[0];
   let inner = "";
-
   if (item.cat === "male") {
     const glasses = item.style === "glasses"
       ? `<rect x="21" y="27" width="9" height="6" rx="2" fill="none" stroke="#1e293b" stroke-width="1.8"/><rect x="34" y="27" width="9" height="6" rx="2" fill="none" stroke="#1e293b" stroke-width="1.8"/><line x1="30" y1="30" x2="34" y2="30" stroke="#1e293b" stroke-width="1.8"/>`
@@ -381,12 +583,11 @@ export function renderAvatarSvg(avatarId = "male_1") {
     else if (item.kind === "tree") inner = `<rect x="29" y="38" width="6" height="16" rx="2" fill="#78350f"/><circle cx="32" cy="27" r="14" fill="#16a34a"/><circle cx="23" cy="31" r="9" fill="#15803d"/><circle cx="41" cy="31" r="9" fill="#22c55e"/>`;
     else inner = `<path d="M14 22c6 0 14 2 18 6 4-4 12-6 18-6v24c-6 0-14 2-18 6-4-4-12-6-18-6z" fill="#1e3a5f"/><path d="M17 25c5 0 11 2 15 5v18c-4-3-10-5-15-5zm30 0c-5 0-11 2-15 5v18c4-3 10-5 15-5z" fill="#ffffff"/>`;
   }
-
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="32" fill="${item.bg}"/>${inner}</svg>`;
 }
 
 /* ==========================================================================
-   5. التنبيهات، النوافذ، قفل منع التكرار، وضغط الصور
+   7. التنبيهات، النوافذ، قفل منع التكرار، ضغط الصور، و IndexedDB
    ========================================================================== */
 
 export function showToast(title, msg = "", type = "info", duration = 3400) {
@@ -488,9 +689,45 @@ export function compressImage(file, maxW = 900, maxH = 900, quality = 0.78) {
   });
 }
 
-/* ==========================================================================
-   6. قاعدة التخزين المحلية (IndexedDB — للكتب الأوفلاين والملفات المحلية والبودكاست)
-   ========================================================================== */
+// ربط أحداث مولّد بطاقة الاقتباس
+export function bindQuoteCardModalEvents() {
+  $$("#quote-card-style-pills [data-qc-style]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      quoteCardState.style = btn.dataset.qcStyle;
+      $$("#quote-card-style-pills [data-qc-style]").forEach((b) => b.classList.toggle("active", b === btn));
+      drawQuoteCardCanvas();
+    });
+  });
+
+  $("btn-download-quote-card")?.addEventListener("click", () => {
+    const canvas = $("quote-card-canvas");
+    if (!canvas) return;
+    const a = document.createElement("a");
+    a.href = canvas.toDataURL("image/png");
+    a.download = `saad-quote-${Date.now().toString(36)}.png`;
+    a.click();
+    showToast("تم حفظ بطاقة الاقتباس", "", "success", 2000);
+  });
+
+  $("btn-share-quote-card")?.addEventListener("click", async () => {
+    const canvas = $("quote-card-canvas");
+    if (!canvas) return;
+    canvas.toBlob(async (blob) => {
+      if (!blob) return;
+      const file = new File([blob], "saad-quote.png", { type: "image/png" });
+      if (navigator.canShare?.({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: quoteCardState.bookTitle || "اقتباس من منصة ص" });
+          return;
+        } catch { /* fallback */ }
+      }
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "saad-quote.png";
+      a.click();
+    }, "image/png");
+  });
+}
 
 const IDB_NAME = "saad_vault_v5";
 const IDB_VERSION = 1;
@@ -546,6 +783,15 @@ export const SaadDB = {
     return new Promise((resolve, reject) => {
       const tx = d.transaction(storeName, "readwrite");
       tx.objectStore(storeName).delete(key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+    });
+  },
+  async clear(storeName) {
+    const d = await openSaadDb();
+    return new Promise((resolve, reject) => {
+      const tx = d.transaction(storeName, "readwrite");
+      tx.objectStore(storeName).clear();
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => reject(tx.error);
     });
