@@ -1,11 +1,9 @@
 /**
- * Service Worker لمنصة «ص» الجامعة — v5.0
- * - يمسح تلقائياً كافة ذواكر التخزين المؤقت للإصدارات السابقة (v3 / v4)
- * - يعتمد استراتيجية Network-First لملفات التطبيق لضمان وصول التحديثات فوراً مع دعم الأوفلاين
- * - يتجاوز طلبات Firebase و saad-bridge والبث الجزئي (Range 206) دون التدخل فيها
+ * Service Worker لمنصة «ص» الجامعة — v5.1
+ * يمسح تلقائياً كاش الإصدارات السابقة ويعتمد Network-First لتحديث الواجهة لحظياً مع دعم الأوفلاين.
  */
 
-const CACHE_NAME = "saad-app-v5-0";
+const CACHE_NAME = "saad-app-v5-1";
 
 const SHELL_ASSETS = [
   "./",
@@ -50,12 +48,13 @@ self.addEventListener("fetch", (event) => {
     url.hostname.includes("workers.dev") ||
     url.hostname.includes("googleapis.com") ||
     url.hostname.includes("firebase") ||
-    url.hostname.includes("itunes.apple.com")
+    url.hostname.includes("itunes.apple.com") ||
+    url.hostname.includes("wiktionary.org") ||
+    url.hostname.includes("wikipedia.org")
   ) {
     return;
   }
 
-  // استراتيجية Network-First لموارد نفس الدومين لضمان سرعة التحديث + عمل أوفلاين
   if (url.origin === self.location.origin) {
     event.respondWith(
       fetch(req)
