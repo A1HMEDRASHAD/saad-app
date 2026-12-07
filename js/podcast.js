@@ -1,11 +1,8 @@
 /**
- * منصة «ص» الجامعة — محرك عالم البودكاست الذكي (js/podcast.js) v5.0
- * - استكشاف وبحث عالمي وعربي + إضافة روابط RSS المباشرة
- * - صفحة البودكاست الكاملة (بحث داخل الحلقات، فرز الأحدث/الأقدم، تمييز الحلقات المكتملة)
- * - صفحة الحلقة المستقلة (تشغيل/استئناف، تحميل أوفلاين بنسبة مئوية، سرعة 0.5x–2.5x، مؤقت نوم، مشاركة)
- * - مزامنة سحابية فورية لمتابعات البودكاست وموضع الاستماع بالثانية عبر الأجهزة
- * - فقاعة مشغل مصغر قابلة للسحب في أي مكان وتستعيد الجلسة تلقائياً عند العودة للتطبيق
- * - استيراد وتصدير اشتراكات البودكاست بملفات OPML بضغطة زر + تنبيهات الحلقات الجديدة
+ * منصة «ص» الجامعة — محرك عالم البودكاست الذكي (js/podcast.js) v5.1
+ * - قسم «أكمل الاستماع — آخر الحلقات» وتبويب «آخر ما استمعت» مع شريط تقدم وموضع توقف كل حلقة
+ * - البحث الذكي داخل حلقات البرنامج (يطابق العربية بتجاهل الهمزات والتشكيل)
+ * - المزامنة السحابية الفورية عبر الأجهزة، الفقاعة العائمة القابلة للسحب، تنبيهات الحلقات الجديدة، و OPML
  */
 
 import {
@@ -20,6 +17,7 @@ import {
   toMs,
   formatDuration,
   formatBytes,
+  smartFilterAndSort,
   getBridgeUrl,
   getPublicDomain,
   showToast,
@@ -30,6 +28,7 @@ import {
 import { SaadDownloader } from "./downloader.js";
 
 const LAST_SESSION_KEY = "saad_pod_last_session_v5";
+const LOCAL_HISTORY_KEY = "saad_pod_recent_history_v5";
 const BUBBLE_POS_KEY = "saad_pod_bubble_pos_v5";
 
 export function createPodcastModule({ openDetailView, onProgressChanged }) {
@@ -47,14 +46,81 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
   let showEpisodeQuery = "";
 
   /* ==========================================================================
-     1. جلب البودكاست (iTunes Search API + محلل RSS عبر وكيل الجسر /proxy)
+     1. سجل آخر الحلقات المُستمع إليها (مدمج: محلي + سحابي عبر الأجهزة)
      ========================================================================== */
 
-  async function searchPodcasts(term = "ثقافة بودكاست عربي") {
+  function getMergedRecentEpisodes() {
+    let localMap = {};
+    try { localMap = JSON.parse(localStorage.getItem(LOCAL_HISTORY_KEY) || "{}"); } catch { localMap = {}; }
+    const combined = { ...localMap, ...(state.podcastProgress || {}) };
+    return Object.entries(combined)
+      .map(([id, val]) => (val && val.audioUrl ? { id, ...val } : null))
+      .filter(Boolean)
+      .sort((a, b) => toMs(b.updatedAt) - toMs(a.updatedAt));
+  }
+
+  function saveLocalHistoryRecord(record) {
+    if (!record?.id) return;
+    let map = {};
+    try { map = JSON.parse(localStorage.getItem(LOCAL_HISTORY_KEY) || "{}"); } catch { map = {}; }
+    map[record.id] = record;
+    // الاحتفاظ بآخر 30 حلقة مرتبة
+    const entries = Object.entries(map).sort((a, b) => toMs(b[1].updatedAt) - toMs(a[1].updatedAt)).slice(0, 30);
+    localStorage.setItem(LOCAL_HISTORY_KEY, JSON.stringify(Object.fromEntries(entries)));
+  }
+
+  function buildRecentEpisodeRowHtml(ep) {
+    const pos = Math.floor(ep.position || 0);
+    const dur = Math.floor(ep.duration || 0);
+    const pct = ep.completed ? 100 : (dur > 0 ? Math.min(99, Math.round((pos / dur) * 100)) : 8);
+    const isPlaying = currentEpisode?.id === ep.id && !audio.paused;
+    return `
+      <article class="episode-row glass-panel ${ep.completed ? "completed" : ""}">
+        <img src="${escapeHtml(ep.artwork || "")}" class="episode-art" alt="" onerror="this.style.visibility='hidden'">
+        <div class="episode-meta" data-open-recent-ep="${escapeHtml(ep.id)}">
+          <strong class="safe-text">${escapeHtml(ep.title || "حلقة بودكاست")}</strong>
+          <span>
+            ${escapeHtml(ep.showTitle || "بودكاست")} ·
+            ${ep.completed ? "مكتملة الاستماع" : `متوقف عند ${formatDuration(pos)}${dur > 0 ? ` من ${formatDuration(dur)}` : ""}`}
+          </span>
+          <div class="mini-progress-track"><div class="mini-progress-fill" style="width:${pct}%;"></div></div>
+        </div>
+        <button type="button" class="icon-btn icon-btn-sm glass-orb-btn" data-play-recent-ep="${escapeHtml(ep.id)}" title="${isPlaying ? "إيقاف مؤقت" : "استئناف"}">
+          <span class="ms-icon">${isPlaying ? "pause" : "play_arrow"}</span>
+        </button>
+      </article>`;
+  }
+
+  function renderRecentSection() {
+    const recent = getMergedRecentEpisodes();
+    const stripSec = $("podcast-recent-section");
+    const stripList = $("podcast-recent-list");
+    const fullList = $("podcast-recent-full-list");
+
+    const inProgress = recent.filter((e) => !e.completed).slice(0, 3);
+    if (stripSec && stripList) {
+      const showStrip = (state.podcastSub === "discover" || state.podcastSub === "following") && inProgress.length > 0;
+      stripSec.classList.toggle("hidden", !showStrip);
+      if (showStrip) {
+        stripList.innerHTML = inProgress.map(buildRecentEpisodeRowHtml).join("");
+      }
+    }
+
+    if (fullList) {
+      fullList.innerHTML = recent.length
+        ? recent.map(buildRecentEpisodeRowHtml).join("")
+        : `<div class="empty-state">لم تشغّل أي حلقة بودكاست بعد. كل حلقة تستمع إليها ستظهر هنا للاستئناف الفوري من نفس الثانية.</div>`;
+    }
+  }
+
+  /* ==========================================================================
+     2. البحث في البودكاست + محلل RSS
+     ========================================================================== */
+
+  async function searchPodcasts(term = "بودكاست عربي") {
     const grid = $("podcast-discover-grid");
     if (grid) grid.innerHTML = Array(4).fill(`<div class="skeleton-card"></div>`).join("");
 
-    // إذا أدخل المستخدم رابط RSS مباشر
     if (/^https?:\/\//i.test(term.trim())) {
       try {
         const show = await fetchRssFeedInfo(term.trim());
@@ -79,7 +145,7 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
       }));
       renderDiscoverGrid();
     } catch {
-      if (grid) grid.innerHTML = `<div class="empty-state">تعذّر الاتصال بدليل البودكاست الآن. تحقق من الشبكة أو ابحث مجدداً.</div>`;
+      if (grid) grid.innerHTML = `<div class="empty-state">تعذّر الاتصال بدليل البودكاست الآن. تحقق من الشبكة أو أضف رابط RSS مباشرة.</div>`;
     }
   }
 
@@ -155,14 +221,16 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
   }
 
   /* ==========================================================================
-     2. عرض شاشات البودكاست الرئيسية (استكشاف / متابعاتي / التنزيلات)
+     3. عرض تبويبات البودكاست
      ========================================================================== */
 
   function renderPodcastsTab() {
     $$("#podcast-subtabs [data-podsub]").forEach((b) => b.classList.toggle("active", b.dataset.podsub === state.podcastSub));
-    ["discover", "following", "downloads"].forEach((k) => {
+    ["discover", "following", "recent", "downloads"].forEach((k) => {
       $(`podcast-pane-${k}`)?.classList.toggle("active", state.podcastSub === k);
     });
+
+    renderRecentSection();
 
     if (state.podcastSub === "discover") {
       if (!discoverShows.length) searchPodcasts("بودكاست عربي");
@@ -219,13 +287,13 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
           <strong class="safe-text">${escapeHtml(ep.title)}</strong>
           <span>${escapeHtml(ep.showTitle || "")} · ${formatBytes(ep.size || 0)}</span>
         </div>
-        <button type="button" class="icon-btn icon-btn-sm" data-play-offline-ep="${escapeHtml(ep.id)}" title="تشغيل"><span class="ms-icon">play_arrow</span></button>
+        <button type="button" class="icon-btn icon-btn-sm glass-orb-btn" data-play-offline-ep="${escapeHtml(ep.id)}" title="تشغيل"><span class="ms-icon">play_arrow</span></button>
         <button type="button" class="icon-btn icon-btn-sm" data-del-offline-ep="${escapeHtml(ep.id)}" title="حذف"><span class="ms-icon">delete</span></button>
       </article>`).join("");
   }
 
   /* ==========================================================================
-     3. صفحة البودكاست (البرنامج) وصفحة الحلقة المستقلة
+     4. صفحة البودكاست (بالبحث الذكي في الحلقات) وصفحة الحلقة المستقلة
      ========================================================================== */
 
   async function openShowDetail(showMeta) {
@@ -254,10 +322,10 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
   function renderShowDetailPage() {
     if (!currentShow) return;
     const followed = isFollowingShow(currentShow.feedUrl);
-    const q = showEpisodeQuery.trim().toLowerCase();
-
-    let eps = currentShowEpisodes.filter((e) => !q || `${e.title} ${e.description}`.toLowerCase().includes(q));
-    if (showSortOrder === "oldest") eps = [...eps].reverse();
+    let eps = showEpisodeQuery.trim()
+      ? smartFilterAndSort(currentShowEpisodes, showEpisodeQuery, (e) => `${e.title} ${e.description}`)
+      : [...currentShowEpisodes];
+    if (showSortOrder === "oldest" && !showEpisodeQuery.trim()) eps.reverse();
 
     const html = `
       <div class="detail-card glass-panel" style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;">
@@ -265,18 +333,16 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
         <div style="flex:1 1 220px;min-width:0;">
           <h2 style="margin:0 0 4px;font-size:1.2rem;">${escapeHtml(currentShow.title)}</h2>
           <span class="field-hint" style="display:block;margin-bottom:8px;">${escapeHtml(currentShow.author || "")} · ${currentShowEpisodes.length} حلقة</span>
-          <div class="inline-actions">
-            <button type="button" class="btn ${followed ? "btn-ghost" : "btn-primary"} btn-sm" id="btn-toggle-follow-show">
-              <span class="ms-icon">${followed ? "notifications_active" : "add"}</span>
-              <span>${followed ? "متابَع (تصلك الحلقات الجديدة)" : "متابعة البودكاست"}</span>
-            </button>
-          </div>
+          <button type="button" class="btn ${followed ? "btn-ghost" : "btn-primary"} btn-sm" id="btn-toggle-follow-show">
+            <span class="ms-icon">${followed ? "notifications_active" : "add"}</span>
+            <span>${followed ? "متابَع (تصلك الحلقات الجديدة)" : "متابعة البودكاست"}</span>
+          </button>
         </div>
         ${currentShow.description ? `<p class="field-hint" style="width:100%;line-height:1.7;">${escapeHtml(currentShow.description.slice(0, 380))}</p>` : ""}
       </div>
 
-      <div class="toolbar-row" style="margin-bottom:12px;">
-        <input type="search" id="input-show-ep-search" class="input" style="max-width:280px;" value="${escapeHtml(showEpisodeQuery)}" placeholder="ابحث داخل حلقات البرنامج...">
+      <div class="controls-bar-row" style="margin-bottom:12px;">
+        <input type="search" id="input-show-ep-search" class="input" style="flex:1;" value="${escapeHtml(showEpisodeQuery)}" placeholder="بحث ذكي داخل حلقات البرنامج...">
         <button type="button" id="btn-show-sort" class="btn btn-soft btn-xs">
           <span class="ms-icon">sort</span>
           <span>${showSortOrder === "newest" ? "الأحدث أولاً" : "الأقدم أولاً"}</span>
@@ -300,7 +366,7 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
                   ${isOff ? " · أوفلاين" : ""}
                 </span>
               </div>
-              <button type="button" class="icon-btn icon-btn-sm" data-play-episode-id="${escapeHtml(ep.id)}" title="تشغيل">
+              <button type="button" class="icon-btn icon-btn-sm glass-orb-btn" data-play-episode-id="${escapeHtml(ep.id)}" title="تشغيل">
                 <span class="ms-icon">${currentEpisode?.id === ep.id && !audio.paused ? "pause" : "play_arrow"}</span>
               </button>
             </article>`;
@@ -313,6 +379,8 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
     $("input-show-ep-search")?.addEventListener("input", (e) => {
       showEpisodeQuery = e.target.value;
       renderShowDetailPage();
+      const inp = $("input-show-ep-search");
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
     });
     $("btn-show-sort")?.addEventListener("click", () => {
       showSortOrder = showSortOrder === "newest" ? "oldest" : "newest";
@@ -323,7 +391,7 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
   function openEpisodeDetail(ep) {
     if (!ep) return;
     const isPlayingThis = currentEpisode?.id === ep.id && !audio.paused;
-    const prog = state.podcastProgress?.[ep.id];
+    const prog = state.podcastProgress?.[ep.id] || getMergedRecentEpisodes().find((x) => x.id === ep.id);
     const pos = currentEpisode?.id === ep.id ? Math.floor(audio.currentTime || 0) : Math.floor(prog?.position || 0);
     const dur = (currentEpisode?.id === ep.id ? Math.floor(audio.duration || 0) : 0) || ep.duration || 0;
     const isOff = state.offlineEpisodeIds.has(ep.id);
@@ -335,30 +403,29 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
     const html = `
       <div class="detail-card glass-panel" style="text-align:center;">
         <img src="${escapeHtml(ep.artwork || "")}" style="width:154px;height:154px;border-radius:22px;object-fit:cover;margin:0 auto 14px;box-shadow:var(--shadow-hover);" alt="">
-        <h2 class="safe-text" style="margin:0 0 6px;font-size:1.2rem;">${escapeHtml(ep.title)}</h2>
+        <h2 class="safe-text" style="margin:0 0 6px;font-size:1.18rem;">${escapeHtml(ep.title)}</h2>
         ${ep.feedUrl ? `
-          <button type="button" class="text-link" style="margin-bottom:14px;" data-open-pod-feed="${escapeHtml(ep.feedUrl)}" data-pod-id="${escapeHtml(ep.showId || "")}" data-pod-title="${escapeHtml(ep.showTitle || "")}" data-pod-art="${escapeHtml(ep.artwork || "")}">
-            ${escapeHtml(ep.showTitle || "صفحة البرنامج")}
+          <button type="button" class="entity-link-pill" style="margin-bottom:14px;" data-open-pod-feed="${escapeHtml(ep.feedUrl)}" data-pod-id="${escapeHtml(ep.showId || "")}" data-pod-title="${escapeHtml(ep.showTitle || "")}" data-pod-art="${escapeHtml(ep.artwork || "")}">
+            <span class="ms-icon">podcasts</span>
+            <span>${escapeHtml(ep.showTitle || "صفحة البرنامج")}</span>
+            <span class="ms-icon entity-arrow">chevron_left</span>
           </button>` : `<span class="field-hint" style="display:block;margin-bottom:14px;">${escapeHtml(ep.showTitle || "")}</span>`}
 
-        <!-- شريط التقدم الزمني للحلقة -->
         <div style="display:flex;align-items:center;gap:10px;direction:ltr;margin:8px 0 14px;">
           <span id="ep-page-cur" style="font-size:0.78rem;min-width:44px;">${formatDuration(pos)}</span>
           <input type="range" id="ep-page-seek" class="range-input" min="0" max="${Math.max(1, dur)}" value="${Math.min(pos, Math.max(1, dur))}">
           <span id="ep-page-dur" style="font-size:0.78rem;min-width:44px;">${formatDuration(dur)}</span>
         </div>
 
-        <!-- أدوات التحكم الكاملة -->
         <div class="inline-actions" style="justify-content:center;gap:12px;margin-bottom:16px;">
-          <button type="button" id="btn-ep-back15" class="icon-btn" title="ترجيع 15 ثانية"><span class="ms-icon">replay_10</span></button>
+          <button type="button" id="btn-ep-back15" class="icon-btn glass-orb-btn" title="ترجيع 15 ثانية"><span class="ms-icon">replay_10</span></button>
           <button type="button" id="btn-ep-play-main" class="btn btn-primary" style="min-width:130px;border-radius:999px;">
             <span class="ms-icon">${isPlayingThis ? "pause" : "play_arrow"}</span>
             <span>${isPlayingThis ? "إيقاف مؤقت" : (pos > 5 ? "استئناف" : "تشغيل")}</span>
           </button>
-          <button type="button" id="btn-ep-fwd30" class="icon-btn" title="تقديم 30 ثانية"><span class="ms-icon">forward_30</span></button>
+          <button type="button" id="btn-ep-fwd30" class="icon-btn glass-orb-btn" title="تقديم 30 ثانية"><span class="ms-icon">forward_30</span></button>
         </div>
 
-        <!-- السرعة، مؤقت النوم، التحميل أوفلاين، والمشاركة -->
         <div class="inline-actions" style="justify-content:center;gap:8px;">
           <button type="button" id="btn-ep-speed" class="btn btn-soft btn-xs">السرعة ${playbackSpeed}x</button>
           <button type="button" id="btn-ep-sleep" class="btn btn-ghost btn-xs">
@@ -382,7 +449,7 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
     const shareUrl = `${getPublicDomain()}/?openType=podcast&openId=${encodeURIComponent(ep.feedUrl || ep.audioUrl)}`;
     openDetailView({
       title: ep.showTitle || "حلقة بودكاست",
-      actionsHtml: `<button type="button" class="icon-btn icon-btn-sm" data-share-link="${escapeHtml(shareUrl)}"><span class="ms-icon">share</span></button>`,
+      actionsHtml: `<button type="button" class="icon-btn icon-btn-sm glass-orb-btn" data-share-link="${escapeHtml(shareUrl)}"><span class="ms-icon">share</span></button>`,
       bodyHtml: html,
       meta: { type: "podcast_episode", id: ep.id, ep }
     });
@@ -418,7 +485,7 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
   }
 
   /* ==========================================================================
-     4. محرك التشغيل الصوتي، المزامنة السحابية عبر الأجهزة، والفقاعة القابلة للسحب
+     5. التشغيل الصوتي، المزامنة السحابية، والفقاعة القابلة للسحب
      ========================================================================== */
 
   async function playEpisode(ep, startAtSec = null) {
@@ -430,7 +497,6 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
       activeBlobUrl = null;
     }
 
-    // أولوية التشغيل من الذاكرة الأوفلاين إن كانت الحلقة محمّلة
     let srcUrl = ep.audioUrl;
     const offline = await SaadDB.get("offline_episodes", ep.id);
     if (offline?.blob) {
@@ -438,9 +504,8 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
       srcUrl = activeBlobUrl;
     }
 
-    const savedPos = startAtSec !== null
-      ? startAtSec
-      : Number(state.podcastProgress?.[ep.id]?.position || 0);
+    const savedRec = state.podcastProgress?.[ep.id] || getMergedRecentEpisodes().find((x) => x.id === ep.id);
+    const savedPos = startAtSec !== null ? startAtSec : Number(savedRec?.position || 0);
 
     audio.src = srcUrl;
     audio.playbackRate = playbackSpeed;
@@ -455,14 +520,12 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
     try {
       await audio.play();
     } catch {
-      // تراجع عبر وكيل الجسر إن منع الخادم التشغيل المباشر
       if (!offline?.blob && !srcUrl.includes("/proxy?url=")) {
         audio.src = `${getBridgeUrl()}/proxy?url=${encodeURIComponent(ep.audioUrl)}`;
         await audio.play().catch(() => {});
       }
     }
 
-    // تكامل MediaSession لإظهار أزرار التحكم في شاشة القفل
     if ("mediaSession" in navigator) {
       try {
         navigator.mediaSession.metadata = new MediaMetadata({
@@ -478,21 +541,9 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
     }
 
     showMiniBubble(ep);
-    saveLastSession(ep, savedPos);
+    syncEpisodeProgressToCloud(false);
     updatePlaybackUi();
-    prebufferNextEpisodeIfWifi(ep);
-  }
-
-  function prebufferNextEpisodeIfWifi(ep) {
-    const conn = navigator.connection;
-    if (conn && conn.type && conn.type !== "wifi") return;
-    const idx = currentShowEpisodes.findIndex((x) => x.id === ep.id);
-    const nextEp = idx >= 0 ? currentShowEpisodes[idx + 1] : null;
-    if (!nextEp?.audioUrl) return;
-    // تجهيز أول 256 كيلوبايت من الحلقة التالية بصمت على Wi-Fi
-    fetch(`${getBridgeUrl()}/proxy?url=${encodeURIComponent(nextEp.audioUrl)}`, {
-      headers: { Range: "bytes=0-262143" }
-    }).catch(() => {});
+    renderRecentSection();
   }
 
   function togglePlayPause() {
@@ -542,7 +593,6 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
     if (bIcon) bIcon.textContent = playing ? "pause" : "play_arrow";
     if ($("pod-bubble-time")) $("pod-bubble-time").textContent = formatDuration(audio.currentTime || 0);
 
-    // تحديث صفحة الحلقة المفتوحة إن طابقت الحلقة الحالية
     if (state.currentDetail?.type === "podcast_episode" && currentEpisode && state.currentDetail.id === currentEpisode.id) {
       const cur = Math.floor(audio.currentTime || 0);
       const dur = Math.floor(audio.duration || currentEpisode.duration || 0);
@@ -558,15 +608,6 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
         mainBtn.innerHTML = `<span class="ms-icon">${playing ? "pause" : "play_arrow"}</span><span>${playing ? "إيقاف مؤقت" : "استئناف"}</span>`;
       }
     }
-  }
-
-  function saveLastSession(ep, posSec = 0) {
-    if (!ep) return;
-    localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({
-      ...ep,
-      position: Math.floor(posSec || 0),
-      updatedAt: Date.now()
-    }));
   }
 
   function syncEpisodeProgressToCloud(completed = false) {
@@ -587,7 +628,8 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
       updatedAt: Date.now()
     };
     state.podcastProgress[currentEpisode.id] = record;
-    saveLastSession(currentEpisode, record.position);
+    saveLocalHistoryRecord(record);
+    localStorage.setItem(LAST_SESSION_KEY, JSON.stringify(record));
 
     clearTimeout(cloudSyncTimer);
     cloudSyncTimer = setTimeout(async () => {
@@ -601,33 +643,15 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
     }, completed ? 100 : 3500);
   }
 
-  /** استعادة المشغل المصغر العائم تلقائياً عند العودة للموقع أو التطبيق */
   function restoreActiveBubbleIfAny() {
-    let ep = null;
-    // نُفضّل أحدث تقدم سحابي من نفس الحساب على الأجهزة الأخرى إن كان أحدث
-    const cloudLatest = Object.values(state.podcastProgress || {})
-      .filter((v) => v && v.audioUrl && !v.completed)
-      .sort((a, b) => toMs(b.updatedAt) - toMs(a.updatedAt))[0];
-
-    let localLast = null;
-    try { localLast = JSON.parse(localStorage.getItem(LAST_SESSION_KEY) || "null"); } catch { localLast = null; }
-
-    if (cloudLatest && (!localLast || toMs(cloudLatest.updatedAt) >= toMs(localLast.updatedAt))) {
-      ep = cloudLatest;
-    } else if (localLast?.audioUrl) {
-      ep = localLast;
-    }
-
-    if (ep && !currentEpisode) {
-      currentEpisode = ep;
-      showMiniBubble(ep);
-      if ($("pod-bubble-time")) $("pod-bubble-time").textContent = formatDuration(ep.position || 0);
+    const recent = getMergedRecentEpisodes();
+    const latest = recent.find((e) => !e.completed) || null;
+    if (latest && !currentEpisode) {
+      currentEpisode = latest;
+      showMiniBubble(latest);
+      if ($("pod-bubble-time")) $("pod-bubble-time").textContent = formatDuration(latest.position || 0);
     }
   }
-
-  /* ==========================================================================
-     5. سحب وتحريك الفقاعة العائمة وحفظ موقعها
-     ========================================================================== */
 
   function restoreBubblePosition() {
     const bubble = $("podcast-mini-bubble");
@@ -647,49 +671,38 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
     const handle = $("pod-bubble-drag");
     if (!bubble || !handle) return;
 
-    let dragging = false;
-    let offsetX = 0;
-    let offsetY = 0;
-
-    const onStart = (clientX, clientY) => {
+    let dragging = false, offsetX = 0, offsetY = 0;
+    handle.addEventListener("pointerdown", (e) => {
+      handle.setPointerCapture(e.pointerId);
       dragging = true;
       const rect = bubble.getBoundingClientRect();
-      offsetX = clientX - rect.left;
-      offsetY = clientY - rect.top;
+      offsetX = e.clientX - rect.left;
+      offsetY = e.clientY - rect.top;
       bubble.style.bottom = "auto";
-      bubble.style.transition = "none";
-    };
-
-    const onMove = (clientX, clientY) => {
+    });
+    handle.addEventListener("pointermove", (e) => {
       if (!dragging) return;
-      const x = Math.max(8, Math.min(window.innerWidth - bubble.offsetWidth - 8, clientX - offsetX));
-      const y = Math.max(64, Math.min(window.innerHeight - bubble.offsetHeight - 76, clientY - offsetY));
+      const x = Math.max(8, Math.min(window.innerWidth - bubble.offsetWidth - 8, e.clientX - offsetX));
+      const y = Math.max(64, Math.min(window.innerHeight - bubble.offsetHeight - 76, e.clientY - offsetY));
       bubble.style.left = `${x}px`;
       bubble.style.top = `${y}px`;
-    };
-
-    const onEnd = () => {
+    });
+    const end = () => {
       if (!dragging) return;
       dragging = false;
       const rect = bubble.getBoundingClientRect();
       localStorage.setItem(BUBBLE_POS_KEY, JSON.stringify({ x: rect.left, y: rect.top }));
     };
-
-    handle.addEventListener("pointerdown", (e) => {
-      handle.setPointerCapture(e.pointerId);
-      onStart(e.clientX, e.clientY);
-    });
-    handle.addEventListener("pointermove", (e) => onMove(e.clientX, e.clientY));
-    handle.addEventListener("pointerup", onEnd);
-    handle.addEventListener("pointercancel", onEnd);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
   }
 
   /* ==========================================================================
-     6. المتابعة السحابية، تنبيهات الحلقات الجديدة، واستيراد/تصدير OPML
+     6. المتابعة، تنبيهات الحلقات الجديدة، واستيراد/تصدير OPML
      ========================================================================== */
 
   async function toggleFollowShow(show, btnEl) {
-    if (!requireAuth("سجّل دخولك لمتابعة البودكاست ومزامنته عبر أجهزتك وتلقي تنبيهات الحلقات الجديدة.")) return;
+    if (!requireAuth("سجّل دخولك لمتابعة البودكاست ومزامنته عبر أجهزتك.")) return;
     await withLock(`follow_pod_${show.id}`, btnEl, async () => {
       const list = [...(state.followingPodcasts || [])];
       const idx = list.findIndex((x) => x.feedUrl === show.feedUrl);
@@ -697,24 +710,19 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
         list.splice(idx, 1);
         showToast("أُلغيت متابعة البودكاست", "", "info", 2000);
       } else {
-        const latestPubMs = currentShowEpisodes[0]?.pubDateMs || Date.now();
         list.unshift({
           id: show.id,
           title: show.title,
           author: show.author || "",
           artwork: show.artwork || "",
           feedUrl: show.feedUrl,
-          lastSeenEpMs: latestPubMs,
+          lastSeenEpMs: currentShowEpisodes[0]?.pubDateMs || Date.now(),
           followedAt: Date.now()
         });
         showToast("تمت المتابعة والمزامنة السحابية", "ستصلك تنبيهات عند صدور حلقات جديدة.", "success");
       }
-
       state.followingPodcasts = list;
-      await setDoc(doc(db, "users", state.user.uid), {
-        followingPodcasts: list,
-        updatedAt: serverTimestamp()
-      }, { merge: true });
+      await setDoc(doc(db, "users", state.user.uid), { followingPodcasts: list, updatedAt: serverTimestamp() }, { merge: true });
       renderShowDetailPage();
     });
   }
@@ -725,7 +733,6 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
     if (!list.length || !banner) return;
 
     const newEps = [];
-    // نفحص أحدث 5 برامج متابعة بخفة دون إثقال الشبكة
     await Promise.all(list.slice(0, 5).map(async (show) => {
       try {
         const full = await fetchRssFeedInfo(show.feedUrl, show);
@@ -741,9 +748,7 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
       banner.className = "detail-card glass-panel";
       banner.style.marginBottom = "14px";
       banner.innerHTML = `
-        <div class="section-head">
-          <h3>حلقات جديدة من متابعاتك (${newEps.length})</h3>
-        </div>
+        <div class="section-head"><h3>حلقات جديدة من متابعاتك (${newEps.length})</h3></div>
         <div class="episodes-stack">
           ${newEps.map((ep) => `
             <div class="episode-row glass-inset">
@@ -757,8 +762,6 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
         </div>`;
       banner.classList.remove("hidden");
       banner._newEps = newEps;
-
-      // تحديث وقت المشاهدة وإضاءة نقطة الإشعارات
       $("notif-dot")?.classList.remove("hidden");
       if (state.user) {
         setDoc(doc(db, "users", state.user.uid), { followingPodcasts: list, updatedAt: serverTimestamp() }, { merge: true }).catch(() => {});
@@ -772,40 +775,25 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
       const xmlText = await file.text();
       const xml = new DOMParser().parseFromString(xmlText, "text/xml");
       const outlines = Array.from(xml.querySelectorAll("outline[xmlUrl], outline[xmlurl]"));
-      if (!outlines.length) {
-        return showToast("ملف OPML فارغ", "لم يُعثر على روابط بودكاست (xmlUrl) داخل الملف.", "warning");
-      }
+      if (!outlines.length) return showToast("ملف OPML فارغ", "", "warning");
 
       const existing = new Set((state.followingPodcasts || []).map((s) => s.feedUrl));
       let added = 0;
       const next = [...(state.followingPodcasts || [])];
-
       outlines.forEach((node) => {
         const feedUrl = (node.getAttribute("xmlUrl") || node.getAttribute("xmlurl") || "").trim();
         if (!feedUrl || existing.has(feedUrl)) return;
         const title = (node.getAttribute("title") || node.getAttribute("text") || "بودكاست مستورد").trim();
         existing.add(feedUrl);
-        next.push({
-          id: hashEpisodeId(feedUrl),
-          title,
-          author: "مستورد عبر OPML",
-          artwork: "",
-          feedUrl,
-          lastSeenEpMs: Date.now(),
-          followedAt: Date.now()
-        });
+        next.push({ id: hashEpisodeId(feedUrl), title, author: "مستورد عبر OPML", artwork: "", feedUrl, lastSeenEpMs: Date.now(), followedAt: Date.now() });
         added++;
       });
 
       state.followingPodcasts = next;
-      await setDoc(doc(db, "users", state.user.uid), {
-        followingPodcasts: next,
-        updatedAt: serverTimestamp()
-      }, { merge: true });
-
+      await setDoc(doc(db, "users", state.user.uid), { followingPodcasts: next, updatedAt: serverTimestamp() }, { merge: true });
       state.podcastSub = "following";
       renderPodcastsTab();
-      showToast("تم الاستيراد بنجاح", `أُضيف ${added} بودكاست جديد وزُومنت في حسابك.`, "success");
+      showToast("تم الاستيراد بنجاح", `أُضيف ${added} بودكاست جديد.`, "success");
     } catch (err) {
       showToast("تعذّرت قراءة ملف OPML", err.message, "error");
     }
@@ -826,10 +814,6 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
     showToast("تم تصدير ملف OPML", "", "success", 2200);
   }
-
-  /* ==========================================================================
-     7. ربط الأحداث
-     ========================================================================== */
 
   function bind() {
     setupDraggableBubble();
@@ -880,11 +864,12 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
       updatePlaybackUi();
       if (!audio.paused) syncEpisodeProgressToCloud(false);
     });
-    audio.addEventListener("play", updatePlaybackUi);
-    audio.addEventListener("pause", () => { updatePlaybackUi(); syncEpisodeProgressToCloud(false); });
+    audio.addEventListener("play", () => { updatePlaybackUi(); renderRecentSection(); });
+    audio.addEventListener("pause", () => { updatePlaybackUi(); syncEpisodeProgressToCloud(false); renderRecentSection(); });
     audio.addEventListener("ended", () => {
       syncEpisodeProgressToCloud(true);
       updatePlaybackUi();
+      renderRecentSection();
     });
 
     window.addEventListener("saad-download-progress", (e) => {
@@ -922,6 +907,19 @@ export function createPodcastModule({ openDetailView, onProgressChanged }) {
         if (currentEpisode?.id === ep.id) togglePlayPause();
         else await playEpisode(ep);
         renderShowDetailPage();
+      }
+      return true;
+    }
+    if (el.dataset.openRecentEp || el.dataset.playRecentEp) {
+      const id = el.dataset.openRecentEp || el.dataset.playRecentEp;
+      const ep = getMergedRecentEpisodes().find((x) => x.id === id);
+      if (ep) {
+        if (el.dataset.playRecentEp) {
+          if (currentEpisode?.id === ep.id && audio.src) togglePlayPause();
+          else await playEpisode(ep);
+        } else {
+          openEpisodeDetail(ep);
+        }
       }
       return true;
     }
